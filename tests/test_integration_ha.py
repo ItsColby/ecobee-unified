@@ -48,6 +48,7 @@ from custom_components.ecobee_unified.const import (
     DOMAIN,
     SIGNAL_SNAPSHOT_UPDATED,
 )
+from custom_components.ecobee_unified.issue_ids import mapping_issue_id
 from custom_components.ecobee_unified.models import MappingConfig
 
 from .runtime_fixture import unified_entry
@@ -253,7 +254,7 @@ async def test_rename_loss_fallback_recovery_and_removal_repair(
 
     registry.async_remove("climate.zone_a_renamed")
     await hass.async_block_till_done()
-    issue = ir.async_get(hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, mapping_issue_id("mapping_a"))
     assert issue is not None
 
 

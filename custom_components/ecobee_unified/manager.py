@@ -48,6 +48,7 @@ from .const import (
     SIGNAL_SNAPSHOT_UPDATED,
     SILENT_TEMPERATURE_RELOAD_COOLDOWN_SECONDS,
 )
+from .issue_ids import mapping_issue_id, silent_temperature_issue_id
 from .manager_commands import CommandRunner, raise_validation
 from .manager_sources import _state_age_seconds
 from .models import (
@@ -180,6 +181,12 @@ class MappingManager(CommandRunner):
         self._watched_device_ids.clear()
         for mapping in self.mappings:
             ir.async_delete_issue(self.hass, DOMAIN, f"mapping_{mapping.mapping_id}")
+            ir.async_delete_issue(
+                self.hass, DOMAIN, f"homekit_temperature_silent_{mapping.mapping_id}"
+            )
+            ir.async_delete_issue(
+                self.hass, DOMAIN, mapping_issue_id(mapping.mapping_id)
+            )
             ir.async_delete_issue(
                 self.hass, DOMAIN, silent_temperature_issue_id(mapping.mapping_id)
             )
@@ -758,7 +765,11 @@ class MappingManager(CommandRunner):
             ),
             translation_placeholders={"mapping": mapping.name},
             data=(
-                {"source_entry_id": source_entry_id, "entry_id": self.entry_id}
+                {
+                    "source_entry_id": source_entry_id,
+                    "entry_id": self.entry_id,
+                    "mapping_id": mapping.mapping_id,
+                }
                 if source_entry_id is not None
                 else None
             ),
@@ -1122,7 +1133,3 @@ def _source_references(mapping: MappingConfig) -> tuple[str | None, ...]:
         mapping.ecobee_voc_entity,
         mapping.ecobee_notify_entity,
     )
-
-
-def silent_temperature_issue_id(mapping_id: str) -> str:
-    return f"homekit_temperature_silent_{mapping_id}"

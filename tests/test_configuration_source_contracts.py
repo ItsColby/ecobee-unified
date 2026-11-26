@@ -46,6 +46,7 @@ from custom_components.ecobee_unified.const import (
     HOMEKIT_PAIR_SETTLE_SECONDS,
 )
 from custom_components.ecobee_unified.flow_mappings import OPTIONAL_SOURCE_KEYS
+from custom_components.ecobee_unified.issue_ids import mapping_issue_id
 from custom_components.ecobee_unified.manager import MappingManager
 from custom_components.ecobee_unified.models import MappingConfig, SourceHealth
 
@@ -196,7 +197,9 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
             await self.hass.async_block_till_done()
             issues = ir.async_get(self.hass)
             for mapping in (self.mapping, mapping_b):
-                issue = issues.async_get_issue(DOMAIN, f"mapping_{mapping.mapping_id}")
+                issue = issues.async_get_issue(
+                    DOMAIN, mapping_issue_id(mapping.mapping_id)
+                )
                 assert issue is not None
                 self.assertEqual(
                     {"mapping": mapping.name, "source": "ecobee disabled"},
@@ -224,13 +227,13 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
             result = await self._submit(result, {})
             self.assertEqual("reconfigure_successful", result["reason"])
             await self.hass.async_block_till_done()
-            issue_a = issues.async_get_issue(DOMAIN, "mapping_mapping_a")
+            issue_a = issues.async_get_issue(DOMAIN, mapping_issue_id("mapping_a"))
             assert issue_a is not None
             self.assertEqual(
                 {"mapping": "Renamed Zone A", "source": "ecobee disabled"},
                 issue_a.translation_placeholders,
             )
-            issue_b = issues.async_get_issue(DOMAIN, "mapping_mapping_b")
+            issue_b = issues.async_get_issue(DOMAIN, mapping_issue_id("mapping_b"))
             assert issue_b is not None
             self.assertEqual(
                 {"mapping": "Zone B", "source": "ecobee disabled"},
@@ -239,11 +242,17 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
 
             self.registry.async_update_entity(self.ecobee.entity_id, disabled_by=None)
             await self.hass.async_block_till_done()
-            self.assertIsNone(issues.async_get_issue(DOMAIN, "mapping_mapping_a"))
-            self.assertIsNotNone(issues.async_get_issue(DOMAIN, "mapping_mapping_b"))
+            self.assertIsNone(
+                issues.async_get_issue(DOMAIN, mapping_issue_id("mapping_a"))
+            )
+            self.assertIsNotNone(
+                issues.async_get_issue(DOMAIN, mapping_issue_id("mapping_b"))
+            )
             self.registry.async_update_entity(ecobee_b.entity_id, disabled_by=None)
             await self.hass.async_block_till_done()
-            self.assertIsNone(issues.async_get_issue(DOMAIN, "mapping_mapping_b"))
+            self.assertIsNone(
+                issues.async_get_issue(DOMAIN, mapping_issue_id("mapping_b"))
+            )
         finally:
             self.assertTrue(await self.hass.config_entries.async_unload(entry.entry_id))
 
@@ -515,7 +524,9 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
             )
             self.assertFalse(snapshot.degradation)
             self.assertIsNone(
-                ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_live_contract")
+                ir.async_get(self.hass).async_get_issue(
+                    DOMAIN, mapping_issue_id("live_contract")
+                )
             )
         finally:
             await manager.async_stop()
@@ -572,7 +583,7 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
                     self.assertIs(health, snapshot.source_health["homekit_temperature"])
                     self.assertIn(f"homekit_temperature_{reason}", snapshot.degradation)
                     issue = ir.async_get(self.hass).async_get_issue(
-                        DOMAIN, "mapping_contract_recovery"
+                        DOMAIN, mapping_issue_id("contract_recovery")
                     )
                     assert issue is not None
                     self.assertEqual(
@@ -602,7 +613,7 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
                     self.assertFalse(recovered.degradation)
                     self.assertIsNone(
                         ir.async_get(self.hass).async_get_issue(
-                            DOMAIN, "mapping_contract_recovery"
+                            DOMAIN, mapping_issue_id("contract_recovery")
                         )
                     )
         finally:
@@ -646,7 +657,7 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
                     )
                     self.assertIsNone(
                         ir.async_get(self.hass).async_get_issue(
-                            DOMAIN, "mapping_contract_unreadable"
+                            DOMAIN, mapping_issue_id("contract_unreadable")
                         )
                     )
         finally:

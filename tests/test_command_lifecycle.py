@@ -30,6 +30,7 @@ from custom_components.ecobee_unified.const import (
     DOMAIN,
     HOMEKIT_SOURCE_DOMAIN,
 )
+from custom_components.ecobee_unified.issue_ids import silent_temperature_issue_id
 from custom_components.ecobee_unified.manager import MappingManager
 from custom_components.ecobee_unified.models import CommandStatus
 from custom_components.ecobee_unified.temperature_quality import TemperatureSilence
@@ -222,12 +223,12 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                     # A sibling refresh must not resurrect pre-reload evidence.
                     self.manager.refresh_mapping("mapping_b")
                     issue = ir.async_get(self.hass).async_get_issue(
-                        DOMAIN, "homekit_temperature_silent_mapping_a"
+                        DOMAIN, silent_temperature_issue_id("mapping_a")
                     )
                     self.assertEqual(result is False, issue is not None)
                     self.manager.refresh_mapping("mapping_a")
                     issue = ir.async_get(self.hass).async_get_issue(
-                        DOMAIN, "homekit_temperature_silent_mapping_a"
+                        DOMAIN, silent_temperature_issue_id("mapping_a")
                     )
                     self.assertEqual(result is False, issue is not None)
                     self.assertFalse(self.manager._temperature_reload_tasks)

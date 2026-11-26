@@ -117,10 +117,7 @@ class DiagnosticsPrivacyTests(CoreRuntimeTestCase):
             translation_key="mapping_source_missing",
         )
         registry.async_ignore(DOMAIN, legacy, True)
-        self.assertEqual(
-            {mapping_issue_id(self.mapping.mapping_id)},
-            _remove_legacy_issues(self.hass),
-        )
+        _remove_legacy_issues(self.hass)
         self.assertIsNone(registry.async_get_issue(DOMAIN, legacy))
 
     async def test_setup_preserves_dismissal_when_issue_reappears(self) -> None:
@@ -168,7 +165,7 @@ class DiagnosticsPrivacyTests(CoreRuntimeTestCase):
         assert current is not None
         self.assertIsNotNone(current.dismissed_version)
         self.assertNotIn(_PENDING_REPAIR_DISMISSALS, entry.data)
-        self.assertEqual(set(), _remove_legacy_issues(self.hass))
+        _remove_legacy_issues(self.hass)
         self.assertEqual(current, registry.async_get_issue(DOMAIN, current.issue_id))
         self.assertIsNone(registry.async_get_issue(DOMAIN, legacy))
         manager = entry.runtime_data.manager

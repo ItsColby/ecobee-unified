@@ -13,7 +13,6 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
-from homeassistant.util.hass_dict import HassKey
 
 from .const import (
     CONF_DATAPOINTS,
@@ -29,9 +28,7 @@ from .runtime import EcobeeUnifiedConfigEntry, EcobeeUnifiedRuntime
 from .services import async_setup_services
 
 _LOGGER = logging.getLogger(__name__)
-_PENDING_REPAIR_DISMISSALS: HassKey[set[str]] = HassKey(
-    "ecobee_unified_pending_repair_dismissals"
-)
+_PENDING_REPAIR_DISMISSALS = "_pending_repair_dismissals"
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -39,9 +36,7 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the integration's actions."""
 
-    hass.data.setdefault(_PENDING_REPAIR_DISMISSALS, set()).update(
-        _remove_legacy_issues(hass)
-    )
+    _remove_legacy_issues(hass)
     async_setup_services(hass)
     return True
 
@@ -51,8 +46,15 @@ async def async_setup_entry(
 ) -> None:
     """Set up one typed runtime and its climate entities."""
 
-    dismissed = hass.data.setdefault(_PENDING_REPAIR_DISMISSALS, set())
-    dismissed.update(_remove_legacy_issues(hass))
+    _remove_legacy_issues(hass)
+    pending = entry.data.get(_PENDING_REPAIR_DISMISSALS, {})
+    dismissed = (
+        {value for value in pending.get("ids", []) if isinstance(value, str)}
+        if isinstance(pending, dict)
+        and pending.get("version") == ha_version
+        and isinstance(pending.get("ids"), list)
+        else set()
+    )
     mappings = tuple(
         MappingConfig.from_dict(item) for item in entry.data[CONF_MAPPINGS]
     )
@@ -82,7 +84,10 @@ async def async_setup_entry(
         for issue_id in dismissed:
             if registry.async_get_issue(DOMAIN, issue_id):
                 registry.async_ignore(DOMAIN, issue_id, True)
-        dismissed.clear()
+        if _PENDING_REPAIR_DISMISSALS in entry.data:
+            data = dict(entry.data)
+            data.pop(_PENDING_REPAIR_DISMISSALS)
+            hass.config_entries.async_update_entry(entry, data=data)
     except Exception, CancelledError:
         try:
             await hass.config_entries.async_unload_platforms(entry, platforms)
@@ -101,6 +106,7 @@ def _remove_legacy_issues(hass: HomeAssistant) -> set[str]:
     """Remove legacy identifiers before parsing can fail; retain current dismissals."""
     registry = ir.async_get(hass)
     dismissed: set[str] = set()
+    legacy_ids: list[str] = []
     for (domain, issue_id), issue in list(registry.issues.items()):
         if domain != DOMAIN:
             continue
@@ -112,10 +118,48 @@ def _remove_legacy_issues(hass: HomeAssistant) -> set[str]:
             )
         else:
             continue
+        legacy_ids.append(issue_id)
         if issue.dismissed_version == ha_version:
             dismissed.add(replacement)
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        _save_legacy_dismissals(hass, entry, dismissed)
+    for issue_id in legacy_ids:
         ir.async_delete_issue(hass, DOMAIN, issue_id)
     return dismissed
+
+
+def _save_legacy_dismissals(
+    hass: HomeAssistant, entry: ConfigEntry, dismissed: set[str]
+) -> None:
+    mappings = entry.data.get(CONF_MAPPINGS, [])
+    valid_ids: set[str] = set()
+    if isinstance(mappings, list):
+        for mapping in mappings:
+            if isinstance(mapping, dict) and isinstance(mapping.get("mapping_id"), str):
+                mapping_id = mapping["mapping_id"]
+                valid_ids.update(
+                    (
+                        mapping_issue_id(mapping_id),
+                        silent_temperature_issue_id(mapping_id),
+                    )
+                )
+    matched = dismissed & valid_ids
+    if not matched:
+        return
+    pending = entry.data.get(_PENDING_REPAIR_DISMISSALS, {})
+    if (
+        isinstance(pending, dict)
+        and pending.get("version") == ha_version
+        and isinstance(pending.get("ids"), list)
+    ):
+        matched.update(
+            value
+            for value in pending["ids"]
+            if isinstance(value, str) and value in valid_ids
+        )
+    data = dict(entry.data)
+    data[_PENDING_REPAIR_DISMISSALS] = {"version": ha_version, "ids": sorted(matched)}
+    hass.config_entries.async_update_entry(entry, data=data)
 
 
 async def async_unload_entry(

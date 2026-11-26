@@ -24,6 +24,7 @@ from custom_components.ecobee_unified.const import (
     CONF_NAME,
     DOMAIN,
 )
+from custom_components.ecobee_unified.issue_ids import mapping_issue_id
 from custom_components.ecobee_unified.models import SourceHealth
 
 from .runtime_fixture import CoreRuntimeTestCase
@@ -173,7 +174,9 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
         with self.assertRaises(ServiceValidationError):
             await self.manager.async_set_preset_mode("mapping_a", "fahrenheit", None)
         self.assertFalse(self.calls)
-        issue = ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+        issue = ir.async_get(self.hass).async_get_issue(
+            DOMAIN, mapping_issue_id("mapping_a")
+        )
         self.assertIsNotNone(issue)
         self.assertIn("HomeKit preset", issue.translation_placeholders["source"])
 
@@ -183,7 +186,9 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
         await self.hass.async_block_till_done()
         self.assertTrue(climate.supported_features & ClimateEntityFeature.PRESET_MODE)
         self.assertIsNone(
-            ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+            ir.async_get(self.hass).async_get_issue(
+                DOMAIN, mapping_issue_id("mapping_a")
+            )
         )
         await self.manager.async_set_preset_mode("mapping_a", "Away", None)
         self.assertEqual("select", self.calls[0].domain)
@@ -203,7 +208,9 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
             await self.manager.async_resume_program("mapping_a", None)
         self.assertFalse(self.calls)
         self.assertIsNotNone(
-            ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+            ir.async_get(self.hass).async_get_issue(
+                DOMAIN, mapping_issue_id("mapping_a")
+            )
         )
 
         self.registry.async_update_entity(
@@ -212,7 +219,9 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
         await self.hass.async_block_till_done()
         self.assertTrue(button.available)
         self.assertIsNone(
-            ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+            ir.async_get(self.hass).async_get_issue(
+                DOMAIN, mapping_issue_id("mapping_a")
+            )
         )
         await self.manager.async_resume_program("mapping_a", None)
         self.assertEqual("button", self.calls[0].domain)
@@ -306,7 +315,9 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
         self.assertFalse(self.manager.snapshot("mapping_a").homekit_preset_writable)
         self.assertFalse(self.manager.snapshot("mapping_a").homekit_clear_hold_writable)
         self.assertIsNone(
-            ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+            ir.async_get(self.hass).async_get_issue(
+                DOMAIN, mapping_issue_id("mapping_a")
+            )
         )
 
         self.registry.async_remove(self.preset.entity_id)

@@ -13,6 +13,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.util.hass_dict import HassKey
 
 from .const import (
     CONF_DATAPOINTS,
@@ -28,6 +29,9 @@ from .runtime import EcobeeUnifiedConfigEntry, EcobeeUnifiedRuntime
 from .services import async_setup_services
 
 _LOGGER = logging.getLogger(__name__)
+_PENDING_REPAIR_DISMISSALS: HassKey[set[str]] = HassKey(
+    "ecobee_unified_pending_repair_dismissals"
+)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -35,7 +39,9 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the integration's actions."""
 
-    hass.data[DOMAIN] = _remove_legacy_issues(hass)
+    hass.data.setdefault(_PENDING_REPAIR_DISMISSALS, set()).update(
+        _remove_legacy_issues(hass)
+    )
     async_setup_services(hass)
     return True
 
@@ -45,7 +51,8 @@ async def async_setup_entry(
 ) -> None:
     """Set up one typed runtime and its climate entities."""
 
-    dismissed = hass.data.pop(DOMAIN, set()) | _remove_legacy_issues(hass)
+    dismissed = hass.data.setdefault(_PENDING_REPAIR_DISMISSALS, set())
+    dismissed.update(_remove_legacy_issues(hass))
     mappings = tuple(
         MappingConfig.from_dict(item) for item in entry.data[CONF_MAPPINGS]
     )
@@ -68,13 +75,14 @@ async def async_setup_entry(
     platforms = _platforms_for_mappings(mappings)
     try:
         await manager.async_start()
+        if datapoints is not None:
+            await datapoints.async_start()
+        await hass.config_entries.async_forward_entry_setups(entry, platforms)
         registry = ir.async_get(hass)
         for issue_id in dismissed:
             if registry.async_get_issue(DOMAIN, issue_id):
                 registry.async_ignore(DOMAIN, issue_id, True)
-        if datapoints is not None:
-            await datapoints.async_start()
-        await hass.config_entries.async_forward_entry_setups(entry, platforms)
+        dismissed.clear()
     except Exception, CancelledError:
         try:
             await hass.config_entries.async_unload_platforms(entry, platforms)

@@ -6,6 +6,7 @@ import logging
 from asyncio import CancelledError
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import __version__ as ha_version
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import config_validation as cv
@@ -20,7 +21,8 @@ from .const import (
     PLATFORMS,
 )
 from .datapoints import BINARY_KINDS, DatapointConfig, DatapointManager
-from .manager import MappingManager, silent_temperature_issue_id
+from .issue_ids import mapping_issue_id, silent_temperature_issue_id
+from .manager import MappingManager
 from .models import MappingConfig, mapping_unique_ids
 from .runtime import EcobeeUnifiedConfigEntry, EcobeeUnifiedRuntime
 from .services import async_setup_services
@@ -33,6 +35,7 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the integration's actions."""
 
+    hass.data[DOMAIN] = _remove_legacy_issues(hass)
     async_setup_services(hass)
     return True
 
@@ -42,6 +45,7 @@ async def async_setup_entry(
 ) -> None:
     """Set up one typed runtime and its climate entities."""
 
+    dismissed = hass.data.pop(DOMAIN, set()) | _remove_legacy_issues(hass)
     mappings = tuple(
         MappingConfig.from_dict(item) for item in entry.data[CONF_MAPPINGS]
     )
@@ -64,6 +68,10 @@ async def async_setup_entry(
     platforms = _platforms_for_mappings(mappings)
     try:
         await manager.async_start()
+        registry = ir.async_get(hass)
+        for issue_id in dismissed:
+            if registry.async_get_issue(DOMAIN, issue_id):
+                registry.async_ignore(DOMAIN, issue_id, True)
         if datapoints is not None:
             await datapoints.async_start()
         await hass.config_entries.async_forward_entry_setups(entry, platforms)
@@ -79,6 +87,27 @@ async def async_setup_entry(
             finally:
                 await manager.async_stop()
         raise
+
+
+def _remove_legacy_issues(hass: HomeAssistant) -> set[str]:
+    """Remove legacy identifiers before parsing can fail; retain current dismissals."""
+    registry = ir.async_get(hass)
+    dismissed: set[str] = set()
+    for (domain, issue_id), issue in list(registry.issues.items()):
+        if domain != DOMAIN:
+            continue
+        if issue_id.startswith("mapping_"):
+            replacement = mapping_issue_id(issue_id.removeprefix("mapping_"))
+        elif issue_id.startswith("homekit_temperature_silent_"):
+            replacement = silent_temperature_issue_id(
+                issue_id.removeprefix("homekit_temperature_silent_")
+            )
+        else:
+            continue
+        if issue.dismissed_version == ha_version:
+            dismissed.add(replacement)
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
+    return dismissed
 
 
 async def async_unload_entry(
@@ -116,6 +145,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         mapping_id = item.get("mapping_id")
         if mapping_id:
             ir.async_delete_issue(hass, DOMAIN, f"mapping_{mapping_id}")
+            ir.async_delete_issue(
+                hass, DOMAIN, f"homekit_temperature_silent_{mapping_id}"
+            )
+            ir.async_delete_issue(hass, DOMAIN, mapping_issue_id(mapping_id))
             ir.async_delete_issue(hass, DOMAIN, silent_temperature_issue_id(mapping_id))
 
 

@@ -28,6 +28,7 @@ from .const import (
     SERVICE_SET_OCCUPANCY_MODES,
     SERVICE_SET_SENSORS_USED_IN_CLIMATE,
 )
+from .issue_ids import mapping_issue_id
 from .models import (
     MappingConfig,
     RawSource,
@@ -363,7 +364,7 @@ class SourceReader:
         invalid.extend(
             self._optional_source_issues(mapping, homekit_device_id, ecobee_device_id)
         )
-        issue_id = f"mapping_{mapping.mapping_id}"
+        issue_id = mapping_issue_id(mapping.mapping_id)
         if invalid:
             ir.async_create_issue(
                 self.hass,

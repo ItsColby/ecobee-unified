@@ -10,6 +10,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN, HOMEKIT_SOURCE_DOMAIN
+from .issue_ids import silent_temperature_issue_id
 from .runtime import EcobeeUnifiedConfigEntry
 
 
@@ -64,14 +65,13 @@ async def async_create_fix_flow(
 
     source_entry_id = data.get("source_entry_id") if data else None
     entry_id = data.get("entry_id") if data else None
-    prefix = "homekit_temperature_silent_"
+    mapping_id = data.get("mapping_id") if data else None
     if (
-        not issue_id.startswith(prefix)
+        not isinstance(mapping_id, str)
+        or not mapping_id
+        or issue_id != silent_temperature_issue_id(mapping_id)
         or not isinstance(source_entry_id, str)
         or not isinstance(entry_id, str)
-        or not issue_id[len(prefix) :]
     ):
         raise ValueError(f"Unsupported Ecobee Unified repair: {issue_id}")
-    return ReloadSilentTemperatureSourceFlow(
-        source_entry_id, entry_id, issue_id[len(prefix) :]
-    )
+    return ReloadSilentTemperatureSourceFlow(source_entry_id, entry_id, mapping_id)

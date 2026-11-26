@@ -22,6 +22,7 @@ from custom_components.ecobee_unified.const import (
     DOMAIN,
     SILENT_TEMPERATURE_RELOAD_COOLDOWN_SECONDS,
 )
+from custom_components.ecobee_unified.issue_ids import silent_temperature_issue_id
 from custom_components.ecobee_unified.manager import MappingManager
 from custom_components.ecobee_unified.models import SourceHealth
 from custom_components.ecobee_unified.repairs import (
@@ -246,7 +247,7 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
     def _issue(self) -> ir.IssueEntry | None:
         return ir.async_get(self.hass).async_get_issue(
             DOMAIN,
-            f"homekit_temperature_silent_{self.silence_mapping.mapping_id}",
+            silent_temperature_issue_id(self.silence_mapping.mapping_id),
         )
 
     async def test_frozen_sensor_becomes_silent_then_recovers_on_report(self) -> None:
@@ -292,6 +293,7 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
                     {
                         "source_entry_id": self.homekit.config_entry_id,
                         "entry_id": manager.entry_id,
+                        "mapping_id": mapping_id,
                     },
                     issue.data,
                 )
@@ -535,11 +537,15 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
         await self._climate(manager, 22.0, 20)
         source_entry_id = self.homekit.config_entry_id
         assert source_entry_id is not None
-        issue_id = "homekit_temperature_silent_mapping_a"
+        issue_id = silent_temperature_issue_id("mapping_a")
         flow = await async_create_fix_flow(
             self.hass,
             issue_id,
-            {"source_entry_id": source_entry_id, "entry_id": manager.entry_id},
+            {
+                "source_entry_id": source_entry_id,
+                "entry_id": manager.entry_id,
+                "mapping_id": self.silence_mapping.mapping_id,
+            },
         )
         self.assertIsInstance(flow, ReloadSilentTemperatureSourceFlow)
         flow.hass = self.hass
@@ -574,7 +580,11 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
         wrong = await async_create_fix_flow(
             self.hass,
             issue_id,
-            {"source_entry_id": ecobee_entry_id, "entry_id": manager.entry_id},
+            {
+                "source_entry_id": ecobee_entry_id,
+                "entry_id": manager.entry_id,
+                "mapping_id": self.silence_mapping.mapping_id,
+            },
         )
         wrong.hass = self.hass
         with patch.object(self.hass.config_entries, "async_reload") as reload:
@@ -606,8 +616,12 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
         assert source_entry_id is not None
         flow = await async_create_fix_flow(
             self.hass,
-            "homekit_temperature_silent_repair_busy",
-            {"source_entry_id": source_entry_id, "entry_id": manager.entry_id},
+            silent_temperature_issue_id("repair_busy"),
+            {
+                "source_entry_id": source_entry_id,
+                "entry_id": manager.entry_id,
+                "mapping_id": self.silence_mapping.mapping_id,
+            },
         )
         flow.hass = self.hass
         try:
@@ -640,8 +654,12 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
         assert source_id is not None
         flow = await async_create_fix_flow(
             self.hass,
-            "homekit_temperature_silent_repair_running",
-            {"source_entry_id": source_id, "entry_id": entry.entry_id},
+            silent_temperature_issue_id("repair_running"),
+            {
+                "source_entry_id": source_id,
+                "entry_id": entry.entry_id,
+                "mapping_id": self.silence_mapping.mapping_id,
+            },
         )
         flow.hass = self.hass
         entered, release = asyncio.Event(), asyncio.Event()

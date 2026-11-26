@@ -97,6 +97,7 @@ from custom_components.ecobee_unified.datapoints import DatapointConfig, SourceB
 from custom_components.ecobee_unified.diagnostics import (
     async_get_config_entry_diagnostics,
 )
+from custom_components.ecobee_unified.issue_ids import mapping_issue_id
 from custom_components.ecobee_unified.manager import MappingManager
 from custom_components.ecobee_unified.models import (
     CommandStatus,
@@ -733,11 +734,15 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         er.async_get(self.hass).async_remove(self.homekit.entity_id)
         await self.hass.async_block_till_done()
         self.assertIsNotNone(
-            ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+            ir.async_get(self.hass).async_get_issue(
+                DOMAIN, mapping_issue_id("mapping_a")
+            )
         )
         await async_remove_entry(self.hass, entry)
         self.assertIsNone(
-            ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+            ir.async_get(self.hass).async_get_issue(
+                DOMAIN, mapping_issue_id("mapping_a")
+            )
         )
 
     async def test_config_flow_rejects_duplicate_mapping_and_second_entry(self) -> None:
@@ -2208,7 +2213,7 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
             self.assertFalse(notification.available)
             self.assertIsNotNone(
                 ir.async_get(self.hass).async_get_issue(
-                    DOMAIN, f"mapping_{mapping.mapping_id}"
+                    DOMAIN, mapping_issue_id(mapping.mapping_id)
                 )
             )
 
@@ -2285,7 +2290,7 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
             self.assertTrue(notification.available)
             self.assertIsNone(
                 ir.async_get(self.hass).async_get_issue(
-                    DOMAIN, f"mapping_{mapping.mapping_id}"
+                    DOMAIN, mapping_issue_id(mapping.mapping_id)
                 )
             )
         finally:
@@ -2868,7 +2873,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         self.assertFalse(disabled.homekit_writable)
         self.assertEqual("unavailable", disabled.source_health["homekit"].value)
         self.assertEqual("ecobee", disabled.provenance["current_temperature"])
-        issue = ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+        issue = ir.async_get(self.hass).async_get_issue(
+            DOMAIN, mapping_issue_id("mapping_a")
+        )
         assert issue is not None
         self.assertEqual(
             {"mapping": self.mapping.name, "source": "homekit disabled"},
@@ -2879,7 +2886,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         await self.hass.async_block_till_done()
         self.assertTrue(self.manager.snapshot("mapping_a").homekit_writable)
         self.assertIsNone(
-            ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+            ir.async_get(self.hass).async_get_issue(
+                DOMAIN, mapping_issue_id("mapping_a")
+            )
         )
 
         registry.async_update_entity(
@@ -2887,7 +2896,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
             disabled_by=er.RegistryEntryDisabler.USER,
         )
         await self.hass.async_block_till_done()
-        issue = ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+        issue = ir.async_get(self.hass).async_get_issue(
+            DOMAIN, mapping_issue_id("mapping_a")
+        )
         assert issue is not None
         self.assertEqual(
             {"mapping": self.mapping.name, "source": "ecobee disabled"},
@@ -2901,7 +2912,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
             disabled_by=er.RegistryEntryDisabler.USER,
         )
         await self.hass.async_block_till_done()
-        issue = ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+        issue = ir.async_get(self.hass).async_get_issue(
+            DOMAIN, mapping_issue_id("mapping_a")
+        )
         assert issue is not None
         self.assertEqual(
             {"mapping": self.mapping.name, "source": "HomeKit preset disabled"},
@@ -2910,7 +2923,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         registry.async_update_entity(self.homekit_preset.entity_id, disabled_by=None)
         await self.hass.async_block_till_done()
         self.assertIsNone(
-            ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+            ir.async_get(self.hass).async_get_issue(
+                DOMAIN, mapping_issue_id("mapping_a")
+            )
         )
 
         self.hass.states.async_remove(self.homekit.entity_id)
@@ -2939,7 +2954,7 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
             registry.async_update_entity(self.ecobee.entity_id, device_id=None)
             await self.hass.async_block_till_done()
             issue = ir.async_get(self.hass).async_get_issue(
-                DOMAIN, "mapping_mapping_required_devices"
+                DOMAIN, mapping_issue_id("mapping_required_devices")
             )
             assert issue is not None
             self.assertEqual(
@@ -2953,7 +2968,7 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
             await self.hass.async_block_till_done()
             self.assertIsNone(
                 ir.async_get(self.hass).async_get_issue(
-                    DOMAIN, "mapping_mapping_required_devices"
+                    DOMAIN, mapping_issue_id("mapping_required_devices")
                 )
             )
         finally:
@@ -3665,7 +3680,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         self.assertFalse(degraded.homekit_preset_writable)
         self.assertFalse(degraded.homekit_clear_hold_writable)
         self.assertIsNone(degraded.air_quality_index)
-        issue = ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+        issue = ir.async_get(self.hass).async_get_issue(
+            DOMAIN, mapping_issue_id("mapping_a")
+        )
         self.assertIsNotNone(issue)
 
         calls: list[ServiceCall] = []
@@ -3697,7 +3714,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         self.assertTrue(recovered.homekit_clear_hold_writable)
         self.assertEqual(42.0, recovered.air_quality_index)
         self.assertIsNone(
-            ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+            ir.async_get(self.hass).async_get_issue(
+                DOMAIN, mapping_issue_id("mapping_a")
+            )
         )
 
     async def test_identity_and_air_quality_contract_drift_degrade_and_recover(
@@ -3745,7 +3764,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         await self.hass.async_block_till_done()
         invalid_sensor = self.manager.snapshot("mapping_a")
         self.assertIsNone(invalid_sensor.air_quality_index)
-        issue = ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+        issue = ir.async_get(self.hass).async_get_issue(
+            DOMAIN, mapping_issue_id("mapping_a")
+        )
         self.assertIsNotNone(issue)
 
         self.hass.states.async_set(
@@ -3756,7 +3777,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         await self.hass.async_block_till_done()
         self.assertEqual(42.0, self.manager.snapshot("mapping_a").air_quality_index)
         self.assertIsNone(
-            ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+            ir.async_get(self.hass).async_get_issue(
+                DOMAIN, mapping_issue_id("mapping_a")
+            )
         )
 
     async def test_command_timeout_reports_unconfirmed_without_retry(self) -> None:
@@ -4431,7 +4454,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         er.async_get(self.hass).async_remove(self.homekit.entity_id)
         await self.hass.async_block_till_done()
         self.assertIsNotNone(
-            ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+            ir.async_get(self.hass).async_get_issue(
+                DOMAIN, mapping_issue_id("mapping_a")
+            )
         )
         updated = _mapping_from_input(
             self.hass,
@@ -4461,7 +4486,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         self.hass.states.async_set(restored.entity_id, "heat", self._attributes(20.0))
         await self.hass.async_block_till_done()
         self.assertIsNone(
-            ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+            ir.async_get(self.hass).async_get_issue(
+                DOMAIN, mapping_issue_id("mapping_a")
+            )
         )
 
     async def test_reconfigure_preserves_missing_optional_source(self) -> None:
@@ -4485,7 +4512,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         await self.hass.async_block_till_done()
         self.manager.refresh_all()
         self.assertFalse(self.manager.snapshot("mapping_a").homekit_writable)
-        issue = ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+        issue = ir.async_get(self.hass).async_get_issue(
+            DOMAIN, mapping_issue_id("mapping_a")
+        )
         assert issue is not None
         self.assertEqual(
             {"mapping": self.mapping.name, "source": "homekit device"},
@@ -4545,7 +4574,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         self.assertIsNone(registry.async_get(unified_entity_id).device_id)
         self.assertEqual({None}, linked_device_ids())
         self.assertIsNotNone(
-            ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+            ir.async_get(self.hass).async_get_issue(
+                DOMAIN, mapping_issue_id("mapping_a")
+            )
         )
 
         registry.async_update_entity(self.homekit.entity_id, device_id=replacement.id)
@@ -4555,7 +4586,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         )
         self.assertEqual({replacement.id}, linked_device_ids())
         self.assertIsNone(
-            ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+            ir.async_get(self.hass).async_get_issue(
+                DOMAIN, mapping_issue_id("mapping_a")
+            )
         )
         self.assertTrue(
             entry.runtime_data.manager.snapshot("mapping_a").homekit_writable
@@ -4566,7 +4599,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         self.assertIsNone(registry.async_get(unified_entity_id).device_id)
         self.assertEqual({None}, linked_device_ids())
         self.assertIsNotNone(
-            ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+            ir.async_get(self.hass).async_get_issue(
+                DOMAIN, mapping_issue_id("mapping_a")
+            )
         )
 
         source_entry = self.hass.config_entries.async_get_entry(
@@ -4590,7 +4625,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         )
         self.assertEqual({replacement.id}, linked_device_ids())
         self.assertIsNone(
-            ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+            ir.async_get(self.hass).async_get_issue(
+                DOMAIN, mapping_issue_id("mapping_a")
+            )
         )
         self.assertTrue(
             entry.runtime_data.manager.snapshot("mapping_a").homekit_writable
@@ -4605,7 +4642,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         self.assertTrue(snapshot.available)
         self.assertTrue(snapshot.homekit_writable)
         self.assertIn("ecobee_vendor_context_unavailable", snapshot.degradation)
-        issue = ir.async_get(self.hass).async_get_issue(DOMAIN, "mapping_mapping_a")
+        issue = ir.async_get(self.hass).async_get_issue(
+            DOMAIN, mapping_issue_id("mapping_a")
+        )
         assert issue is not None
         self.assertEqual(
             {"mapping": self.mapping.name, "source": "ecobee"},

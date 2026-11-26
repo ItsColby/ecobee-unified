@@ -15,7 +15,13 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Return useful diagnostics without source or household identifiers."""
 
-    manager = entry.runtime_data.manager
+    runtime = getattr(entry, "runtime_data", None)
+    if runtime is None:
+        return {
+            "entry": {"version": entry.version, "minor_version": entry.minor_version},
+            "runtime": "unavailable",
+        }
+    manager = runtime.manager
     mappings: list[dict[str, Any]] = []
     for index, mapping in enumerate(manager.mappings, start=1):
         snapshot = manager.snapshot(mapping.mapping_id)
@@ -67,9 +73,9 @@ async def async_get_config_entry_diagnostics(
             }
         )
     datapoints: list[dict[str, Any]] = []
-    if entry.runtime_data.datapoints is not None:
-        for index, config in enumerate(entry.runtime_data.datapoints.configs, start=1):
-            point = entry.runtime_data.datapoints.snapshot(config.datapoint_id)
+    if runtime.datapoints is not None:
+        for index, config in enumerate(runtime.datapoints.configs, start=1):
+            point = runtime.datapoints.snapshot(config.datapoint_id)
             datapoints.append(
                 {
                     "datapoint": f"datapoint_{index}",

@@ -893,10 +893,13 @@ def _finite_number(raw: Any, reason: str) -> float:
 
 
 def _timestamp(raw: Any, now: datetime) -> datetime:
-    result = dt_util.parse_datetime(raw) if isinstance(raw, str) else raw
-    if not isinstance(result, datetime) or result.tzinfo is None:
-        raise ValueError("invalid_timestamp")
-    result = dt_util.as_utc(result)
+    try:
+        result = dt_util.parse_datetime(raw) if isinstance(raw, str) else raw
+        if not isinstance(result, datetime) or result.tzinfo is None:
+            raise ValueError("invalid_timestamp")
+        result = dt_util.as_utc(result)
+    except (ValueError, OverflowError) as err:
+        raise ValueError("invalid_timestamp") from err
     if (result - now).total_seconds() > 60:
         raise ValueError("future_timestamp")
     return result

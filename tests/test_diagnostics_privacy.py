@@ -133,6 +133,13 @@ class DiagnosticsPrivacyTests(CoreRuntimeTestCase):
             translation_key="mapping_source_missing",
         )
         registry.async_ignore(DOMAIN, legacy, True)
+        failed = unified_entry(
+            data={CONF_MAPPINGS: [self.mapping.as_dict(), self.mapping.as_dict()]}
+        )
+        failed.add_to_hass(self.hass)
+        with self.assertRaises(ConfigEntryError):
+            await async_setup_entry(self.hass, failed)
+        self.assertIsNone(registry.async_get_issue(DOMAIN, legacy))
         entry = unified_entry(data={CONF_MAPPINGS: [self.mapping.as_dict()]})
         entry.add_to_hass(self.hass)
         with (

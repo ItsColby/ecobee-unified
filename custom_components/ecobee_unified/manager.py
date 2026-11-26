@@ -180,10 +180,6 @@ class MappingManager(CommandRunner):
         self._watched_entity_ids.clear()
         self._watched_device_ids.clear()
         for mapping in self.mappings:
-            ir.async_delete_issue(self.hass, DOMAIN, f"mapping_{mapping.mapping_id}")
-            ir.async_delete_issue(
-                self.hass, DOMAIN, f"homekit_temperature_silent_{mapping.mapping_id}"
-            )
             ir.async_delete_issue(
                 self.hass, DOMAIN, mapping_issue_id(mapping.mapping_id)
             )

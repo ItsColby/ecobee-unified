@@ -27,6 +27,11 @@ from custom_components.ecobee_unified.datapoints import (
     validate_datapoint,
     validate_datapoint_edit_sources,
 )
+from custom_components.ecobee_unified.diagnostics import (
+    async_get_config_entry_diagnostics,
+)
+from custom_components.ecobee_unified.manager import MappingManager
+from custom_components.ecobee_unified.runtime import EcobeeUnifiedRuntime
 
 from .runtime_fixture import unified_entry
 
@@ -1418,3 +1423,75 @@ async def test_profile_member_unknown_metadata_time_is_explicit_not_ha_freshness
     await hass.async_block_till_done()
     assert not manager.snapshot(bounded.datapoint_id).available
     await manager.async_stop()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("2026-02-30T12:00:00+00:00", "invalid_timestamp"),
+        ("2026-01-01T12:00:00+25:00", "invalid_timestamp"),
+        ("0001-01-01T00:00:00+01:00", "invalid_timestamp"),
+        ("9999-12-31T23:59:59-01:00", "invalid_timestamp"),
+        ("not-a-timestamp private.example", "invalid_timestamp"),
+        ("2026-01-01T00:00:00+00:00", "available"),
+    ],
+)
+async def test_timestamp_failures_are_safe_in_diagnostics(
+    hass: HomeAssistant, freezer: Any, raw: str, expected: str
+) -> None:
+    freezer.move_to(datetime(2026, 9, 1, tzinfo=UTC))
+    source = _source(hass, "ecobee", kind="duration", unit="s")
+    device = dr.async_get(hass).async_get(source.device_id)
+    assert isinstance(device, dr.DeviceEntry)
+    second = _source(
+        hass, "beestat_statistics", kind="duration", unit="s", device=device
+    )
+    hass.states.async_set(source.entity_id, "120", {"interval_end": raw})
+    config = _config(
+        kind="duration",
+        unit="s",
+        time_basis="interval",
+        interval_seconds=300,
+        sources=(
+            SourceBinding(source.id, timestamp_attribute="interval_end"),
+            SourceBinding(second.id, timestamp_attribute="interval_end"),
+        ),
+    )
+    entry = unified_entry()
+    manager = DatapointManager(hass, entry.entry_id, (config,))
+    entry.runtime_data = EcobeeUnifiedRuntime(
+        MappingManager(hass, entry.entry_id, (), {}), manager
+    )
+    try:
+        await manager.async_start()
+        diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+        assert diagnostics["datapoints"][0]["source_statuses"] == [expected, "missing"]
+        assert raw not in repr(diagnostics)
+    finally:
+        await manager.async_stop()
+
+
+async def test_invalid_numeric_value_is_safe_in_diagnostics(
+    hass: HomeAssistant,
+) -> None:
+    source = _source(hass, "ecobee")
+    device = dr.async_get(hass).async_get(source.device_id)
+    assert isinstance(device, dr.DeviceEntry)
+    second = _source(hass, "homekit_controller", device=device)
+    hass.states.async_set(source.entity_id, "private.example-secret")
+    config = _config(source, second)
+    entry = unified_entry()
+    manager = DatapointManager(hass, entry.entry_id, (config,))
+    entry.runtime_data = EcobeeUnifiedRuntime(
+        MappingManager(hass, entry.entry_id, (), {}), manager
+    )
+    try:
+        await manager.async_start()
+        diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+        assert diagnostics["datapoints"][0]["source_statuses"] == [
+            "invalid_number",
+            "missing",
+        ]
+        assert "private.example-secret" not in repr(diagnostics)
+    finally:
+        await manager.async_stop()

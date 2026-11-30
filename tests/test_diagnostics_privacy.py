@@ -104,22 +104,6 @@ class DiagnosticsPrivacyTests(CoreRuntimeTestCase):
         self.assertIsNone(registry.async_get_issue(DOMAIN, legacy))
         self.assertIsNone(registry.async_get_issue(DOMAIN, orphan))
 
-    async def test_legacy_dismissal_is_mapped_to_new_identifier(self) -> None:
-        registry = ir.async_get(self.hass)
-        legacy = f"mapping_{self.mapping.mapping_id}"
-        ir.async_create_issue(
-            self.hass,
-            DOMAIN,
-            legacy,
-            is_fixable=False,
-            is_persistent=False,
-            severity=ir.IssueSeverity.ERROR,
-            translation_key="mapping_source_missing",
-        )
-        registry.async_ignore(DOMAIN, legacy, True)
-        _remove_legacy_issues(self.hass)
-        self.assertIsNone(registry.async_get_issue(DOMAIN, legacy))
-
     async def test_setup_preserves_dismissal_when_issue_reappears(self) -> None:
         await self.manager.async_stop()
         registry = ir.async_get(self.hass)

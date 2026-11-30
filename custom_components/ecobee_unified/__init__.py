@@ -97,6 +97,9 @@ async def async_setup_entry(
 
 def _remove_legacy_issues(hass: HomeAssistant) -> None:
     """Remove legacy identifiers before parsing can fail; retain current dismissals."""
+    # Removal condition: v2026.9.29-v2026.11.2 created these raw mapping ids.
+    # Delete this migration and the pending-dismissal carry-over in the first
+    # release after the one that ships hashed ids, so upgrades run it once.
     registry = ir.async_get(hass)
     dismissed: set[str] = set()
     legacy_ids: list[str] = []

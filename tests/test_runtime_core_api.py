@@ -1582,35 +1582,57 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         )
         await self.hass.async_block_till_done()
         manager = MappingManager(self.hass, "temperature_new_pair", (mapping,), {})
-        await manager.async_start()
-        self.assertTrue(manager._unsub_temperature_mismatches)
-        updates = [
-            self.hass.loop.call_later(
-                HOMEKIT_PAIR_SETTLE_SECONDS * delay,
-                self.hass.states.async_set,
-                self.homekit.entity_id,
-                "heat",
-                self._attributes(temperature),
-            )
-            for delay, temperature in ((0.4, 20.0), (0.8, 21.0), (1.2, 20.0))
-        ]
-        try:
-            await asyncio.sleep(HOMEKIT_PAIR_SETTLE_SECONDS * 3)
-            await self.hass.async_block_till_done()
-            snapshot = manager.snapshot(mapping.mapping_id)
-            self.assertEqual(20.04, snapshot.current_temperature)
-            self.assertEqual(
-                "homekit_temperature", snapshot.provenance["current_temperature"]
-            )
-            self.assertNotIn(
-                "homekit_temperature_recovery_pending", snapshot.degradation
-            )
-            self.assertFalse(manager._temperature_mismatch_candidates)
-            self.assertFalse(manager._unsub_homekit_settles)
-        finally:
-            for update in updates:
-                update.cancel()
-            await manager.async_stop()
+        with patch(
+            "custom_components.ecobee_unified.manager.async_call_later",
+            side_effect=lambda *_: Mock(),
+        ) as schedule:
+            await manager.async_start()
+            try:
+                self.assertTrue(manager._unsub_temperature_mismatches)
+                for temperature in (20.0, 21.0, 20.0):
+                    self.hass.states.async_set(
+                        self.homekit.entity_id, "heat", self._attributes(temperature)
+                    )
+                    await self.hass.async_block_till_done()
+                scheduled = [call.args[2] for call in schedule.call_args_list]
+                mismatches = [
+                    callback
+                    for callback in scheduled
+                    if callback.func == manager._handle_temperature_mismatch
+                ]
+                settles = [
+                    callback
+                    for callback in scheduled
+                    if callback.func == manager._handle_homekit_settle
+                ]
+                self.assertTrue(mismatches)
+                self.assertEqual(3, len(settles))
+                # Every older deadline firing inside the newest pair's window is stale.
+                for callback in mismatches:
+                    callback(None)
+                self.assertNotIn(
+                    "homekit_temperature_recovery_pending",
+                    manager.snapshot(mapping.mapping_id).degradation,
+                )
+                self.assertNotEqual(
+                    "homekit_temperature",
+                    manager.snapshot(mapping.mapping_id).provenance[
+                        "current_temperature"
+                    ],
+                )
+                settles[-1](None)
+                snapshot = manager.snapshot(mapping.mapping_id)
+                self.assertEqual(20.04, snapshot.current_temperature)
+                self.assertEqual(
+                    "homekit_temperature", snapshot.provenance["current_temperature"]
+                )
+                self.assertNotIn(
+                    "homekit_temperature_recovery_pending", snapshot.degradation
+                )
+                self.assertFalse(manager._temperature_mismatch_candidates)
+                self.assertFalse(manager._unsub_homekit_settles)
+            finally:
+                await manager.async_stop()
 
     async def test_temperature_mismatch_deadline_confirms_without_source_event(
         self,

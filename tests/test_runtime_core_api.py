@@ -1851,6 +1851,20 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         finally:
             await manager.async_stop()
 
+    async def test_cached_climate_report_keeps_serialized_unit(self) -> None:
+        attributes = self._attributes(20.0)
+        attributes.pop("unit_of_measurement")
+        attributes["temperature_unit"] = UnitOfTemperature.CELSIUS
+        self.hass.states.async_set(self.homekit.entity_id, "heat", attributes)
+        await self.hass.async_block_till_done()
+
+        self.hass.config.units = US_CUSTOMARY_SYSTEM
+        self.manager.refresh_mapping(self.mapping.mapping_id)
+
+        climate = EcobeeUnifiedClimate(self.manager, self.mapping)
+        climate.hass = self.hass
+        self.assertEqual(68.0, climate.state_attributes["current_temperature"])
+
     async def test_climate_state_uses_configured_temperature_unit(self) -> None:
         """Core climate states omit a unit because values use the system unit."""
 

@@ -48,18 +48,13 @@ def _single_row(
     return matches[0] if len(matches) == 1 else None
 
 
-def _row_selection_schema(
-    rows: list[dict[str, Any]], key: str, *, stringify: bool = False
-) -> probatio.Schema:
+def _row_selection_schema(rows: list[dict[str, Any]], key: str) -> probatio.Schema:
     return probatio.Schema(
         {
             probatio.Required(key): SelectSelector(
                 SelectSelectorConfig(
                     options=[
-                        SelectOptionDict(
-                            value=str(row[key]) if stringify else row[key],
-                            label=str(row["name"]) if stringify else row["name"],
-                        )
+                        SelectOptionDict(value=str(row[key]), label=str(row["name"]))
                         for row in rows
                     ]
                 )

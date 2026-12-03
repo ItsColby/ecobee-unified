@@ -99,8 +99,11 @@ def _review_details(
 ) -> dict[str, str]:
     details = {"Name": str(row.get("name", "Unnamed"))}
     if collection == CONF_MAPPINGS:
-        for field, label in _MAPPING_SOURCE_LABELS.items():
-            details[label] = _review_entity(hass, row.get(field), ambiguous)
+        for field in (CONF_HOMEKIT_ENTITY, CONF_ECOBEE_ENTITY, *OPTIONAL_SOURCE_KEYS):
+            # A source added without a label raises here instead of losing its row.
+            details[_MAPPING_SOURCE_LABELS[field]] = _review_entity(
+                hass, row.get(field), ambiguous
+            )
         return details
     details["Meaning"] = str(row.get("semantic") or row.get("kind")).replace("_", " ")
     details["Output unit"] = row.get("unit") or "unitless"

@@ -30,7 +30,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import DOMAIN
-from .models import ABSOLUTE_ZERO
+from .models import ABSOLUTE_ZERO, UNAVAILABLE_STATES
 from .source_contracts import climate_temperature_unit, homekit_action_contract_valid
 
 type DatapointKind = Literal[
@@ -55,7 +55,6 @@ _PLATFORMS = frozenset(
 )
 _TEMPERATURE_UNITS = frozenset({"°C", "°F", "K"})
 _DURATION_SECONDS = {"s": 1, "min": 60, "h": 3600, "d": 86400}
-_EMPTY = frozenset({"unknown", "unavailable"})
 _TEXT_LIMIT = 255
 _ECOBEE_MANUFACTURERS = frozenset({"ecobee", "ecobee inc", "ecobee inc."})
 
@@ -813,7 +812,7 @@ def validate_datapoint(hass: HomeAssistant, config: DatapointConfig) -> None:
             raise ValueError("source_timestamp_missing")
         unit, _ = _source_metadata(hass, config, binding, entry, state)
         _validate_unit(config, unit)
-        if state is not None and state.state not in _EMPTY:
+        if state is not None and state.state not in UNAVAILABLE_STATES:
             raw = (
                 state.attributes[binding.attribute]
                 if binding.attribute
@@ -839,7 +838,7 @@ def _value(config: DatapointConfig, raw: Any, unit: str | None) -> DatapointValu
         return bool(raw == "on")
     if config.kind in {"profile", "text"}:
         result = _text(raw, "invalid_text")
-        if result in _EMPTY:
+        if result in UNAVAILABLE_STATES:
             raise ValueError("unknown")
         return result
     return _numeric_value(config, _finite_number(raw, "invalid_number"), unit)
@@ -1154,7 +1153,7 @@ class DatapointManager:
         state = self.hass.states.get(entry.entity_id)
         if state is None:
             raise ValueError("missing")
-        if state.state in _EMPTY:
+        if state.state in UNAVAILABLE_STATES:
             raise ValueError(state.state)
         unit, representation = _source_metadata(
             self.hass, config, binding, entry, state

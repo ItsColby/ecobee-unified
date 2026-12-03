@@ -5,7 +5,7 @@ from __future__ import annotations
 from asyncio import Event as AsyncEvent
 from asyncio import Lock, Task, gather, shield
 from collections.abc import Callable, Mapping
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import datetime
 from functools import partial
 from typing import Any
@@ -52,6 +52,7 @@ from .issue_ids import mapping_issue_id, silent_temperature_issue_id
 from .manager_commands import CommandRunner, raise_validation
 from .manager_sources import _state_age_seconds
 from .models import (
+    UNAVAILABLE_STATES,
     CommandSummary,
     MappingConfig,
     NormalizedSnapshot,
@@ -430,12 +431,11 @@ class MappingManager(CommandRunner):
             return False
         old_state = event.data.get("old_state")
         new_state = event.data["new_state"]
-        unavailable_states = {"unknown", "unavailable"}
         if (
             old_state is None
             or new_state is None
-            or old_state.state in unavailable_states
-            or new_state.state in unavailable_states
+            or old_state.state in UNAVAILABLE_STATES
+            or new_state.state in UNAVAILABLE_STATES
         ):
             return False
         if entity_id == precise_entity_id:
@@ -1065,16 +1065,10 @@ def _ecobee_report_sources(
 
 
 def _source_references(mapping: MappingConfig) -> tuple[str | None, ...]:
-    """Return every mapped source in the shared subscription order."""
+    """Return every mapped source, derived from the dataclass so none is missed."""
 
-    return (
-        mapping.homekit_entity,
-        mapping.ecobee_entity,
-        mapping.homekit_preset_entity,
-        mapping.homekit_clear_hold_entity,
-        mapping.homekit_temperature_entity,
-        mapping.ecobee_aqi_entity,
-        mapping.ecobee_co2_entity,
-        mapping.ecobee_voc_entity,
-        mapping.ecobee_notify_entity,
+    return tuple(
+        getattr(mapping, item.name)
+        for item in fields(MappingConfig)
+        if item.name not in {"mapping_id", "name"}
     )

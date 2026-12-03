@@ -638,6 +638,23 @@ def _profile_representation(
     raise ValueError("invalid_profile_source")
 
 
+def _known_climate_attributes(
+    entry: er.RegistryEntry,
+) -> dict[str, tuple[str, str | None]]:
+    if entry.domain != "climate":
+        return {}
+    return {
+        "current_temperature": ("temperature", None),
+        "current_humidity": ("humidity", "%"),
+        "humidity": ("humidity", "%"),
+        "fan_min_on_time": ("duration", "min"),
+        "climate_mode": ("profile", None),
+        "preset_mode": ("text" if entry.platform == "ecobee" else "profile", None),
+        "equipment_running": ("text", None),
+        "hvac_action": ("text", None),
+    }
+
+
 def _attribute_metadata(
     hass: HomeAssistant,
     config: DatapointConfig,
@@ -648,18 +665,7 @@ def _attribute_metadata(
     if config.kind == "configured_membership":
         _membership_metadata(entry, binding)
         return None
-    known: dict[str, tuple[str, str | None]] = {}
-    if entry.domain == "climate":
-        known = {
-            "current_temperature": ("temperature", None),
-            "current_humidity": ("humidity", "%"),
-            "humidity": ("humidity", "%"),
-            "fan_min_on_time": ("duration", "min"),
-            "climate_mode": ("profile", None),
-            "preset_mode": ("text" if entry.platform == "ecobee" else "profile", None),
-            "equipment_running": ("text", None),
-            "hvac_action": ("text", None),
-        }
+    known = _known_climate_attributes(entry)
     if binding.attribute in known:
         kind, unit = known[binding.attribute]
         if config.kind != kind:
@@ -1083,9 +1089,7 @@ class DatapointManager:
     ) -> tuple[DatapointSnapshot, list[float]]:
         group_error = _source_identity_error(
             self.hass, config.sources
-        ) or _observation_role_error(
-            self.hass, config
-        )
+        ) or _observation_role_error(self.hass, config)
         statuses: list[SourceStatus] = []
         deadlines: list[float] = []
         selected: tuple[_Observation, int] | None = None

@@ -185,6 +185,8 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     for item in entry.data.get(CONF_MAPPINGS, []):
         mapping_id = item.get("mapping_id")
         if mapping_id:
+            # Removal condition: same as _remove_legacy_issues; delete the two
+            # raw-id deletions below together with that migration.
             ir.async_delete_issue(hass, DOMAIN, f"mapping_{mapping_id}")
             ir.async_delete_issue(
                 hass, DOMAIN, f"homekit_temperature_silent_{mapping_id}"

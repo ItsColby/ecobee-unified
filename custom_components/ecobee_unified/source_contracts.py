@@ -19,7 +19,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
-from .models import finite_number
+from .models import UNAVAILABLE_STATES, finite_number
 
 
 class PhysicalIdentityStatus(StrEnum):
@@ -114,7 +114,7 @@ def sensor_contract_valid(
     normalized_unit = str(unit) if unit is not None and unit != "" else None
     if device_class != contract.device_class or normalized_unit != contract.unit:
         return False
-    if state is None or state.state in {"unknown", "unavailable"}:
+    if state is None or state.state in UNAVAILABLE_STATES:
         return True
     value = finite_number(state.state, allow_text=True)
     return value is not None and value >= 0
@@ -146,7 +146,7 @@ def temperature_source_unit(
         return None
     if (
         state is not None
-        and state.state not in {"unknown", "unavailable"}
+        and state.state not in UNAVAILABLE_STATES
         and finite_number(state.state, allow_text=True) is None
     ):
         return None

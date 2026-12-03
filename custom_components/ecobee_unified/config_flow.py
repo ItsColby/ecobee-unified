@@ -179,9 +179,7 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return await self.async_step_datapoint_edit_confirm()
         return self.async_show_form(
             step_id="datapoint_edit",
-            data_schema=_row_selection_schema(
-                self._pending_datapoints, "datapoint_id", stringify=True
-            ),
+            data_schema=_row_selection_schema(self._pending_datapoints, "datapoint_id"),
         )
 
     async def async_step_datapoint_edit_confirm(
@@ -246,9 +244,7 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return await self.async_step_datapoint_remove_confirm()
         return self.async_show_form(
             step_id="datapoint_remove",
-            data_schema=_row_selection_schema(
-                self._pending_datapoints, "datapoint_id", stringify=True
-            ),
+            data_schema=_row_selection_schema(self._pending_datapoints, "datapoint_id"),
         )
 
     async def async_step_datapoint_remove_confirm(

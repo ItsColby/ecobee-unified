@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import timedelta
 from typing import Any
 from unittest.mock import patch
@@ -45,6 +45,7 @@ from custom_components.ecobee_unified.const import (
     HOMEKIT_PAIR_SETTLE_SECONDS,
 )
 from custom_components.ecobee_unified.flow_mappings import OPTIONAL_SOURCE_KEYS
+from custom_components.ecobee_unified.flow_review import _review_details
 from custom_components.ecobee_unified.issue_ids import mapping_issue_id
 from custom_components.ecobee_unified.manager import MappingManager
 from custom_components.ecobee_unified.models import MappingConfig, SourceHealth
@@ -750,3 +751,23 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
                 self.registry.async_remove(original.entity_id)
                 missing_defaults = _mapping_form_defaults(self.hass, mapping.as_dict())
                 self.assertEqual(original.id, configure(missing_defaults)[key])
+
+    async def test_review_labels_every_optional_source(self) -> None:
+        """A mapping source without a review label fails here, not in a user's flow."""
+        keys = (CONF_HOMEKIT_ENTITY, CONF_ECOBEE_ENTITY, *OPTIONAL_SOURCE_KEYS)
+        row = {CONF_NAME: "Review", **{key: f"sensor.{key}" for key in keys}}
+        details = _review_details(self.hass, CONF_MAPPINGS, row, set())
+        self.assertEqual(
+            {f"sensor.{key}" for key in keys}, set(details.values()) - {"Review"}
+        )
+        self.assertEqual(len(keys) + 1, len(details))
+
+    def test_mapping_source_fields_match_selectors(self) -> None:
+        """A MappingConfig source without a flow selector fails here."""
+        sources = {item.name for item in fields(MappingConfig)} - {
+            CONF_MAPPING_ID,
+            CONF_NAME,
+        }
+        self.assertEqual(
+            {CONF_HOMEKIT_ENTITY, CONF_ECOBEE_ENTITY, *OPTIONAL_SOURCE_KEYS}, sources
+        )

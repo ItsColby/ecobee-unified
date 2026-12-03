@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import date as dt_date
-from datetime import time as dt_time
 from typing import Any, override
 
 import probatio
@@ -26,10 +24,8 @@ from .const import (
     SERVICE_SET_SENSORS_USED_IN_CLIMATE,
 )
 from .entity import EcobeeUnifiedEntity
-from .manager import MappingManager
 from .manager_commands import raise_validation
 from .models import (
-    MappingConfig,
     degradation_advisories,
     degradation_problem_reasons,
 )
@@ -68,7 +64,6 @@ ECOBEE_BUILT_IN_PROFILE_NAMES = {
 }
 
 
-# The manager serializes writes per mapping; independent thermostats may run concurrently.
 PARALLEL_UPDATES = 0
 
 
@@ -88,6 +83,7 @@ async def async_setup_entry(
 class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
     """One no-I/O projection of a normalized thermostat snapshot."""
 
+    _attr_translation_key = "thermostat"
     _unrecorded_attributes = frozenset(
         {
             "active_comfort_sensors",
@@ -98,9 +94,6 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
             "equipment_reported_at",
         }
     )
-
-    def __init__(self, manager: MappingManager, mapping: MappingConfig) -> None:
-        super().__init__(manager, mapping, None, "thermostat")
 
     @property
     @override
@@ -166,20 +159,14 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
     @property
     @override
     def min_humidity(self) -> float:
-        return (
-            self._snapshot.min_humidity
-            if self._snapshot.min_humidity is not None
-            else super().min_humidity
-        )
+        minimum = self._snapshot.min_humidity
+        return minimum if minimum is not None else super().min_humidity
 
     @property
     @override
     def max_humidity(self) -> float:
-        return (
-            self._snapshot.max_humidity
-            if self._snapshot.max_humidity is not None
-            else super().max_humidity
-        )
+        maximum = self._snapshot.max_humidity
+        return maximum if maximum is not None else super().max_humidity
 
     @property
     @override
@@ -209,13 +196,14 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
     @property
     @override
     def supported_features(self) -> ClimateEntityFeature:
+        snapshot = self._snapshot
         features = ClimateEntityFeature(0)
-        if self._snapshot.homekit_writable:
+        if snapshot.homekit_writable:
             features = (
-                ClimateEntityFeature(self._snapshot.supported_features)
+                ClimateEntityFeature(snapshot.supported_features)
                 & SUPPORTED_CONTROL_FEATURES
             )
-        if self._snapshot.homekit_preset_writable and self._snapshot.preset_modes:
+        if snapshot.homekit_preset_writable and snapshot.preset_modes:
             features |= ClimateEntityFeature.PRESET_MODE
         return features
 
@@ -232,20 +220,14 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
     @property
     @override
     def min_temp(self) -> float:
-        return (
-            self._snapshot.min_temp
-            if self._snapshot.min_temp is not None
-            else super().min_temp
-        )
+        minimum = self._snapshot.min_temp
+        return minimum if minimum is not None else super().min_temp
 
     @property
     @override
     def max_temp(self) -> float:
-        return (
-            self._snapshot.max_temp
-            if self._snapshot.max_temp is not None
-            else super().max_temp
-        )
+        maximum = self._snapshot.max_temp
+        return maximum if maximum is not None else super().max_temp
 
     @property
     @override
@@ -298,22 +280,22 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
         )
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
+        mapping_id = self._mapping.mapping_id
         expected: dict[str, Any] = {}
         if ATTR_TEMPERATURE in kwargs:
             self._require_feature(ClimateEntityFeature.TARGET_TEMPERATURE)
-            expected["target_temperature"] = self._validated_temperature(
-                kwargs[ATTR_TEMPERATURE]
+            expected["target_temperature"] = self._manager.validated_temperature(
+                mapping_id, kwargs[ATTR_TEMPERATURE]
             )
-        if "target_temp_low" in kwargs:
-            self._require_feature(ClimateEntityFeature.TARGET_TEMPERATURE_RANGE)
-            expected["target_temperature_low"] = self._validated_temperature(
-                kwargs["target_temp_low"]
-            )
-        if "target_temp_high" in kwargs:
-            self._require_feature(ClimateEntityFeature.TARGET_TEMPERATURE_RANGE)
-            expected["target_temperature_high"] = self._validated_temperature(
-                kwargs["target_temp_high"]
-            )
+        for field, target in (
+            ("target_temp_low", "target_temperature_low"),
+            ("target_temp_high", "target_temperature_high"),
+        ):
+            if field in kwargs:
+                self._require_feature(ClimateEntityFeature.TARGET_TEMPERATURE_RANGE)
+                expected[target] = self._manager.validated_temperature(
+                    mapping_id, kwargs[field]
+                )
         low = expected.get("target_temperature_low")
         high = expected.get("target_temperature_high")
         if low is not None and high is not None and low > high:
@@ -325,7 +307,7 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
                 raise_validation("unsupported_hvac_mode")
             expected["hvac_mode"] = mode_value
         await self._manager.async_standard_command(
-            self._mapping.mapping_id,
+            mapping_id,
             "set_temperature",
             kwargs,
             expected,
@@ -346,9 +328,10 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
 
     async def async_set_humidity(self, humidity: int) -> None:
         self._require_feature(ClimateEntityFeature.TARGET_HUMIDITY)
-        target_humidity = self._validated_humidity(humidity)
+        mapping_id = self._mapping.mapping_id
+        target_humidity = self._manager.validated_humidity(mapping_id, humidity)
         await self._manager.async_standard_command(
-            self._mapping.mapping_id,
+            mapping_id,
             "set_humidity",
             {"humidity": target_humidity},
             {"target_humidity": target_humidity},
@@ -405,8 +388,9 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
         name = vacation_name.strip()
         if not name or len(name) > 12:
             raise_validation("invalid_vacation_name")
-        cool = self._validated_vacation_temperature(cool_temp)
-        heat = self._validated_vacation_temperature(heat_temp)
+        mapping_id = self._mapping.mapping_id
+        cool = self._manager.validated_vacation_temperature(mapping_id, cool_temp)
+        heat = self._manager.validated_vacation_temperature(mapping_id, heat_temp)
         if heat > cool:
             raise_validation("invalid_vacation_temperature_range")
         if fan_mode not in {"auto", "on"} or isinstance(fan_min_on_time, bool):
@@ -428,20 +412,15 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
                 time_string(end_time)
         except probatio.Invalid:
             raise_validation("invalid_vacation_period")
-        if all(
-            value is not None for value in (start_date, start_time, end_date, end_time)
+        # The validated fixed-width ISO strings sort in chronological order.
+        if (
+            start_date is not None
+            and start_time is not None
+            and end_date is not None
+            and end_time is not None
+            and (end_date, end_time) <= (start_date, start_time)
         ):
-            assert start_date is not None
-            assert start_time is not None
-            assert end_date is not None
-            assert end_time is not None
-            start = (
-                dt_date.fromisoformat(start_date),
-                dt_time.fromisoformat(start_time),
-            )
-            end = (dt_date.fromisoformat(end_date), dt_time.fromisoformat(end_time))
-            if end <= start:
-                raise_validation("invalid_vacation_period")
+            raise_validation("invalid_vacation_period")
         service_data: dict[str, Any] = {
             ATTR_VACATION_NAME: name,
             ATTR_COOL_TEMP: cool,
@@ -462,7 +441,7 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
             }
         )
         await self._manager.async_vendor_action(
-            self._mapping.mapping_id,
+            mapping_id,
             SERVICE_CREATE_VACATION,
             service_data,
             self._context,
@@ -548,14 +527,3 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
     def _require_feature(self, feature: ClimateEntityFeature) -> None:
         if not self.supported_features & feature:
             raise_validation("unsupported_command")
-
-    def _validated_temperature(self, value: Any) -> float:
-        return self._manager.validated_temperature(self._mapping.mapping_id, value)
-
-    def _validated_humidity(self, value: Any) -> int:
-        return self._manager.validated_humidity(self._mapping.mapping_id, value)
-
-    def _validated_vacation_temperature(self, value: Any) -> float:
-        return self._manager.validated_vacation_temperature(
-            self._mapping.mapping_id, value
-        )

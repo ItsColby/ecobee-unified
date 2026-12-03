@@ -19,11 +19,8 @@ from .const import (
     SUFFIX_MINIMUM_FAN_RUNTIME,
 )
 from .entity import EcobeeUnifiedEntity
-from .manager import MappingManager
-from .models import MappingConfig
 from .runtime import EcobeeUnifiedConfigEntry
 
-# The manager serializes writes per mapping; independent thermostats may run concurrently.
 PARALLEL_UPDATES = 0
 
 
@@ -43,6 +40,7 @@ async def async_setup_entry(
 class EcobeeMinimumFanRuntimeNumber(EcobeeUnifiedEntity, NumberEntity):
     """Canonical Ecobee cloud writer for minimum fan runtime."""
 
+    _unique_id_suffix = SUFFIX_MINIMUM_FAN_RUNTIME
     _attr_device_class = NumberDeviceClass.DURATION
     _attr_native_min_value = MIN_FAN_RUNTIME_MINUTES
     _attr_native_max_value = MAX_FAN_RUNTIME_MINUTES
@@ -50,21 +48,11 @@ class EcobeeMinimumFanRuntimeNumber(EcobeeUnifiedEntity, NumberEntity):
     _attr_native_unit_of_measurement = UnitOfTime.MINUTES
     _attr_mode = NumberMode.BOX
 
-    def __init__(self, manager: MappingManager, mapping: MappingConfig) -> None:
-        super().__init__(
-            manager,
-            mapping,
-            SUFFIX_MINIMUM_FAN_RUNTIME,
-            "minimum_fan_runtime",
-        )
-
     @property
     @override
     def available(self) -> bool:
-        return (
-            self._snapshot.ecobee_writable
-            and self._snapshot.minimum_fan_runtime is not None
-        )
+        snapshot = self._snapshot
+        return snapshot.ecobee_writable and snapshot.minimum_fan_runtime is not None
 
     @property
     @override

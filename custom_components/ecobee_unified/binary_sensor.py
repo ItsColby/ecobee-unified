@@ -14,9 +14,7 @@ from .const import SUFFIX_SOURCE_DEGRADED
 from .datapoint_entity import UnifiedDatapointBinarySensor
 from .datapoints import BINARY_KINDS
 from .entity import EcobeeUnifiedEntity
-from .manager import MappingManager
 from .models import (
-    MappingConfig,
     degradation_advisories,
     degradation_problem_reasons,
 )
@@ -50,19 +48,12 @@ async def async_setup_entry(
 class EcobeeSourceDegradedBinarySensor(EcobeeUnifiedEntity, BinarySensorEntity):
     """Report whether a mapped source or normalized semantic is degraded."""
 
+    _unique_id_suffix = SUFFIX_SOURCE_DEGRADED
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _unrecorded_attributes = frozenset(
         {"advisories", "problem_reasons", "reasons", "source_health"}
     )
-
-    def __init__(self, manager: MappingManager, mapping: MappingConfig) -> None:
-        super().__init__(
-            manager,
-            mapping,
-            SUFFIX_SOURCE_DEGRADED,
-            "source_degraded",
-        )
 
     @property
     @override

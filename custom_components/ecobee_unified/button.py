@@ -10,11 +10,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import SUFFIX_RESUME_PROGRAM
 from .entity import EcobeeUnifiedEntity
-from .manager import MappingManager
-from .models import MappingConfig
 from .runtime import EcobeeUnifiedConfigEntry
 
-# The manager serializes writes per mapping; independent thermostats may run concurrently.
 PARALLEL_UPDATES = 0
 
 
@@ -36,13 +33,7 @@ async def async_setup_entry(
 class EcobeeUnifiedResumeProgramButton(EcobeeUnifiedEntity, ButtonEntity):
     """Resume the thermostat schedule through one HomeKit Clear Hold writer."""
 
-    def __init__(self, manager: MappingManager, mapping: MappingConfig) -> None:
-        super().__init__(
-            manager,
-            mapping,
-            SUFFIX_RESUME_PROGRAM,
-            SUFFIX_RESUME_PROGRAM,
-        )
+    _unique_id_suffix = SUFFIX_RESUME_PROGRAM
 
     @property
     @override

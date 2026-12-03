@@ -44,7 +44,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def async_setup_entry(
     hass: HomeAssistant, entry: EcobeeUnifiedConfigEntry
 ) -> None:
-    """Set up one typed runtime and its climate entities."""
+    """Set up one entry's runtime and mapped entities."""
 
     _remove_legacy_issues(hass)
     dismissed = _pending_dismissals(entry)
@@ -65,8 +65,9 @@ async def async_setup_entry(
         if datapoint_configs
         else None
     )
-    entry.runtime_data = EcobeeUnifiedRuntime(manager, datapoints)
-    _remove_orphaned_entities(hass, entry, mappings, datapoint_configs)
+    runtime = EcobeeUnifiedRuntime(manager, datapoints)
+    entry.runtime_data = runtime
+    _remove_orphaned_entities(hass, entry)
     platforms = _platforms_for_mappings(mappings)
     try:
         await manager.async_start()
@@ -87,11 +88,7 @@ async def async_setup_entry(
         except Exception, CancelledError:
             _LOGGER.exception("Error unloading platforms after setup failure")
         finally:
-            try:
-                if datapoints is not None:
-                    await datapoints.async_stop()
-            finally:
-                await manager.async_stop()
+            await runtime.async_stop()
         raise
 
 
@@ -167,11 +164,7 @@ async def async_unload_entry(
         entry,
         _platforms_for_mappings(entry.runtime_data.manager.mappings),
     )
-    try:
-        if entry.runtime_data.datapoints is not None:
-            await entry.runtime_data.datapoints.async_stop()
-    finally:
-        await entry.runtime_data.manager.async_stop()
+    await entry.runtime_data.async_stop()
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -216,22 +209,24 @@ def _platforms_for_mappings(mappings: tuple[MappingConfig, ...]) -> list[str]:
 
 def _remove_orphaned_entities(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    mappings: tuple[MappingConfig, ...],
-    datapoints: tuple[DatapointConfig, ...] = (),
+    entry: EcobeeUnifiedConfigEntry,
 ) -> None:
     """Remove only entities this entry no longer declares after reconfigure."""
 
-    expected: set[tuple[str, str]] = set()
-    expected.update(
-        (
-            "binary_sensor" if item.kind in BINARY_KINDS else "sensor",
-            f"{entry.entry_id}_datapoint_{item.datapoint_id}",
+    runtime = entry.runtime_data
+    expected = {
+        entity
+        for mapping in runtime.manager.mappings
+        for entity in mapping_unique_ids(mapping)
+    }
+    if datapoints := runtime.datapoints:
+        expected.update(
+            (
+                "binary_sensor" if item.kind in BINARY_KINDS else "sensor",
+                datapoints.unique_id(item.datapoint_id),
+            )
+            for item in datapoints.configs
         )
-        for item in datapoints
-    )
-    for mapping in mappings:
-        expected.update(mapping_unique_ids(mapping))
 
     registry = er.async_get(hass)
     for registry_entry in er.async_entries_for_config_entry(registry, entry.entry_id):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import datetime
 from typing import Literal
 
@@ -66,28 +67,6 @@ class SourceReader:
     hass: HomeAssistant
     _mapping_by_id: dict[str, MappingConfig]
 
-    def _optional_raw_source(
-        self,
-        entity_reference: str | None,
-        stale_seconds: int | None,
-        *,
-        now: datetime,
-        report_times: Mapping[str, datetime] | None,
-        required_device_id: str | None,
-    ) -> RawSource | None:
-        return (
-            self._raw_source(
-                entity_reference,
-                stale_seconds,
-                now=now,
-                report_times=report_times,
-                required_device_id=required_device_id,
-                require_matching_device=True,
-            )
-            if entity_reference
-            else None
-        )
-
     def _climate_raw_source(
         self,
         entity_reference: str,
@@ -107,12 +86,8 @@ class SourceReader:
             report_times=report_times,
         )
         unit = climate_temperature_unit(self.hass, source.attributes)
-        return RawSource(
-            source.state,
-            {**source.attributes, ATTR_UNIT_OF_MEASUREMENT: unit},
-            age_seconds=source.age_seconds,
-            health=source.health,
-            reported_at=source.reported_at,
+        return replace(
+            source, attributes={**source.attributes, ATTR_UNIT_OF_MEASUREMENT: unit}
         )
 
     def _air_quality_raw_source(
@@ -126,18 +101,18 @@ class SourceReader:
         required_device_id: str | None,
         physical_identity_proven: bool,
     ) -> RawSource | None:
-        source = self._optional_raw_source(
+        if not entity_reference:
+            return None
+        source = self._raw_source(
             entity_reference,
             stale_seconds,
             now=now,
             report_times=report_times,
             required_device_id=required_device_id,
+            require_matching_device=True,
         )
-        if source is None or not source.usable:
-            return source
-        if (
+        if source.usable and (
             not physical_identity_proven
-            or entity_reference is None
             or not sensor_contract_valid(
                 self.hass,
                 entity_reference,
@@ -173,13 +148,7 @@ class SourceReader:
         value = finite_number(source.state, allow_text=True)
         if value is None:
             # Invalid measurements do not establish a transport outage.
-            return RawSource(
-                None,
-                source.attributes,
-                age_seconds=source.age_seconds,
-                health=source.health,
-                reported_at=source.reported_at,
-            )
+            return replace(source, state=None)
         source_unit = temperature_source_unit(self.hass, entity_reference)
         target_unit = homekit.attributes.get(
             ATTR_UNIT_OF_MEASUREMENT, self.hass.config.units.temperature_unit
@@ -202,13 +171,7 @@ class SourceReader:
             )
         except TypeError, ValueError, OverflowError:
             converted = None
-        return RawSource(
-            str(converted) if converted is not None else None,
-            source.attributes,
-            age_seconds=source.age_seconds,
-            health=source.health,
-            reported_at=source.reported_at,
-        )
+        return replace(source, state=str(converted) if converted is not None else None)
 
     def _raw_source(
         self,
@@ -221,12 +184,9 @@ class SourceReader:
         required_device_id: str | None = None,
         require_matching_device: bool = False,
     ) -> RawSource:
-        registry = er.async_get(self.hass)
-        entity_id = er.async_resolve_entity_id(registry, entity_reference)
-        registry_entry = registry.async_get(entity_id) if entity_id else None
+        registry_entry = er.async_get(self.hass).async_get(entity_reference)
         if registry_entry is None:
             return RawSource(None, health=SourceHealth.MISSING)
-        assert entity_id is not None
         if registry_entry.disabled:
             return RawSource(None, health=SourceHealth.UNAVAILABLE)
         if require_matching_device and (
@@ -238,6 +198,7 @@ class SourceReader:
             or dr.async_get(self.hass).async_get(registry_entry.device_id) is None
         ):
             return RawSource(None, health=SourceHealth.MISSING)
+        entity_id = registry_entry.entity_id
         state = self.hass.states.get(entity_id)
         if state is None:
             return RawSource(None, health=SourceHealth.UNAVAILABLE)
@@ -265,13 +226,7 @@ class SourceReader:
 
     @staticmethod
     def _invalid_source(source: RawSource) -> RawSource:
-        return RawSource(
-            None,
-            source.attributes,
-            age_seconds=source.age_seconds,
-            health=SourceHealth.UNAVAILABLE,
-            reported_at=source.reported_at,
-        )
+        return replace(source, state=None, health=SourceHealth.UNAVAILABLE)
 
     @staticmethod
     def _confirmation_reference(
@@ -288,9 +243,7 @@ class SourceReader:
         return mapping.ecobee_entity if operation is not None else None
 
     def _source_device_id(self, entity_reference: str) -> str | None:
-        registry = er.async_get(self.hass)
-        entity_id = er.async_resolve_entity_id(registry, entity_reference)
-        registry_entry = registry.async_get(entity_id) if entity_id else None
+        registry_entry = er.async_get(self.hass).async_get(entity_reference)
         if (
             registry_entry is None
             or registry_entry.device_id is None
@@ -299,42 +252,43 @@ class SourceReader:
             return None
         return registry_entry.device_id
 
-    def _writer_available(
+    def _writer_entity_id(
         self,
         entity_reference: str | None,
         *,
         required_device_id: str | None,
-    ) -> bool:
+    ) -> str | None:
         if entity_reference is None or required_device_id is None:
-            return False
-        registry = er.async_get(self.hass)
-        entity_id = er.async_resolve_entity_id(registry, entity_reference)
-        registry_entry = registry.async_get(entity_id) if entity_id else None
-        state = self.hass.states.get(entity_id) if entity_id else None
-        return bool(
+            return None
+        registry_entry = er.async_get(self.hass).async_get(entity_reference)
+        if (
             registry_entry is not None
             and not registry_entry.disabled
             and registry_entry.device_id == required_device_id
-            and state is not None
+            and (state := self.hass.states.get(registry_entry.entity_id)) is not None
             and state.state != STATE_UNAVAILABLE
-        )
+        ):
+            return registry_entry.entity_id
+        return None
 
-    def _homekit_action_available(
+    def _homekit_action_writer(
         self, mapping: MappingConfig, role: Literal["preset", "clear_hold"]
-    ) -> bool:
+    ) -> str | None:
         reference = (
             mapping.homekit_preset_entity
             if role == "preset"
             else mapping.homekit_clear_hold_entity
         )
-        return bool(
-            reference is not None
-            and self._writer_available(
-                reference,
-                required_device_id=self._source_device_id(mapping.homekit_entity),
-            )
-            and homekit_action_contract_valid(self.hass, reference, role)
+        if not reference:
+            return None
+        entity_id = self._writer_entity_id(
+            reference, required_device_id=self._source_device_id(mapping.homekit_entity)
         )
+        if entity_id is not None and homekit_action_contract_valid(
+            self.hass, reference, role
+        ):
+            return entity_id
+        return None
 
     def ecobee_sensor_devices_valid(
         self, mapping_id: str, device_ids: list[str]
@@ -342,9 +296,7 @@ class SourceReader:
         """Prove selected sensor devices belong to the mapped Ecobee account."""
 
         mapping = self._mapping_by_id[mapping_id]
-        registry = er.async_get(self.hass)
-        entity_id = er.async_resolve_entity_id(registry, mapping.ecobee_entity)
-        source_entry = registry.async_get(entity_id) if entity_id else None
+        source_entry = er.async_get(self.hass).async_get(mapping.ecobee_entity)
         source_config_entry_id = source_entry.config_entry_id if source_entry else None
         if source_config_entry_id is None:
             return False
@@ -385,10 +337,7 @@ class SourceReader:
         self, mapping: MappingConfig
     ) -> tuple[list[str], str | None, str | None]:
         registry = er.async_get(self.hass)
-        homekit_entity_id = er.async_resolve_entity_id(registry, mapping.homekit_entity)
-        homekit_entry = (
-            registry.async_get(homekit_entity_id) if homekit_entity_id else None
-        )
+        homekit_entry = registry.async_get(mapping.homekit_entity)
         homekit_device_id = self._source_device_id(mapping.homekit_entity)
         ecobee_device_id = self._source_device_id(mapping.ecobee_entity)
         invalid = []
@@ -396,15 +345,9 @@ class SourceReader:
             invalid.append("homekit")
         elif homekit_entry.disabled:
             invalid.append("homekit disabled")
-        elif (
-            homekit_entry.device_id is None
-            or dr.async_get(self.hass).async_get(homekit_entry.device_id) is None
-        ):
+        elif homekit_device_id is None:
             invalid.append("homekit device")
-        ecobee_entity_id = er.async_resolve_entity_id(registry, mapping.ecobee_entity)
-        ecobee_entry = (
-            registry.async_get(ecobee_entity_id) if ecobee_entity_id else None
-        )
+        ecobee_entry = registry.async_get(mapping.ecobee_entity)
         if ecobee_entry is None:
             invalid.append("ecobee")
         elif ecobee_entry.disabled:
@@ -477,8 +420,7 @@ class SourceReader:
         for label, reference, required_device_id, contract_name in optional_sources:
             if not reference:
                 continue
-            entity_id = er.async_resolve_entity_id(registry, reference)
-            entry = registry.async_get(entity_id) if entity_id else None
+            entry = registry.async_get(reference)
             if entry is None:
                 invalid.append(label)
             elif entry.disabled:

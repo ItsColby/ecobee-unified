@@ -10,12 +10,7 @@ from .models import FLOAT_COMPARISON_EPSILON
 
 SourceIdentity = tuple[str, str, str, str]
 
-# The rounded climate reading and the precise sensor serialize one HomeKit
-# characteristic, so every rounded change implies a new precise value. Only a
-# value change answers: a frozen entity can keep re-reporting its old value.
-# Two unanswered changes tolerate one reordered or dropped pair, and the older
-# one must have waited long enough that a burst of transport events cannot
-# qualify.
+# See docs/architecture.md for the paired-change silence criteria and rationale.
 SILENT_CLIMATE_CHANGES = 2
 SILENT_MINIMUM_SECONDS = 60
 

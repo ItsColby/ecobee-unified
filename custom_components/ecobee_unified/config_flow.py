@@ -56,7 +56,6 @@ from .flow_mappings import (
     _mapping_form_defaults,
     _mapping_from_input,
     _mapping_schema,
-    _mapping_selector,
     _validate_no_duplicate_sources,
 )
 from .flow_review import _reconfigure_summary
@@ -105,6 +104,12 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Collect one explicit thermostat mapping."""
 
+        return await self._async_add_mapping(user_input, setup=True)
+
+    async def _async_add_mapping(
+        self, user_input: dict[str, Any] | None, *, setup: bool
+    ) -> ConfigFlowResult:
+        step_id = "mapping" if setup else "reconfigure_add"
         errors: dict[str, str] = {}
         if user_input is not None:
             try:
@@ -114,9 +119,11 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = str(err)
             else:
                 self._pending_mappings.append(mapping)
+                if not setup:
+                    return await self.async_step_reconfigure()
                 if user_input.get(CONF_ADD_ANOTHER, False):
                     return self.async_show_form(
-                        step_id="mapping",
+                        step_id=step_id,
                         data_schema=_mapping_schema({}, include_add=True),
                     )
                 return self.async_create_entry(
@@ -124,8 +131,8 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     data={CONF_MAPPINGS: self._pending_mappings},
                 )
         return self.async_show_form(
-            step_id="mapping",
-            data_schema=_mapping_schema(user_input or {}, include_add=True),
+            step_id=step_id,
+            data_schema=_mapping_schema(user_input or {}, include_add=setup),
             errors=errors,
         )
 
@@ -172,7 +179,9 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return await self.async_step_datapoint_edit_confirm()
         return self.async_show_form(
             step_id="datapoint_edit",
-            data_schema=_row_selection_schema(self._pending_datapoints, "datapoint_id"),
+            data_schema=_row_selection_schema(
+                self._pending_datapoints, "datapoint_id", stringify=True
+            ),
         )
 
     async def async_step_datapoint_edit_confirm(
@@ -237,7 +246,9 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return await self.async_step_datapoint_remove_confirm()
         return self.async_show_form(
             step_id="datapoint_remove",
-            data_schema=_row_selection_schema(self._pending_datapoints, "datapoint_id"),
+            data_schema=_row_selection_schema(
+                self._pending_datapoints, "datapoint_id", stringify=True
+            ),
         )
 
     async def async_step_datapoint_remove_confirm(
@@ -247,26 +258,14 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         current = self._selected_datapoint()
         if current is None:
             return self.async_abort(reason="invalid_datapoint_identity")
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            if user_input.get(CONF_CONFIRM_CHANGE, False):
-                self._pending_datapoints = [
-                    row for row in self._pending_datapoints if row is not current
-                ]
-                self._selected_datapoint_id = None
-                return await self.async_step_reconfigure()
-            errors["base"] = "confirmation_required"
-        return self.async_show_form(
-            step_id="datapoint_remove_confirm",
-            data_schema=probatio.Schema(
-                {
-                    probatio.Required(
-                        CONF_CONFIRM_CHANGE, default=False
-                    ): BOOLEAN_SELECTOR
-                }
-            ),
-            errors=errors,
-            description_placeholders={"name": str(current["name"])},
+        if user_input is not None and user_input.get(CONF_CONFIRM_CHANGE, False):
+            self._pending_datapoints = [
+                row for row in self._pending_datapoints if row is not current
+            ]
+            self._selected_datapoint_id = None
+            return await self.async_step_reconfigure()
+        return self._show_removal_confirmation(
+            "datapoint_remove_confirm", str(current["name"]), user_input
         )
 
     def _selected_datapoint(self) -> dict[str, Any] | None:
@@ -279,21 +278,7 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Add one mapping without replacing existing stable identities."""
 
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            try:
-                mapping = _mapping_from_input(self.hass, user_input)
-                _validate_no_duplicate_sources(self._pending_mappings, mapping)
-            except probatio.Invalid as err:
-                errors["base"] = str(err)
-            else:
-                self._pending_mappings.append(mapping)
-                return await self.async_step_reconfigure()
-        return self.async_show_form(
-            step_id="reconfigure_add",
-            data_schema=_mapping_schema(user_input or {}),
-            errors=errors,
-        )
+        return await self._async_add_mapping(user_input, setup=False)
 
     async def async_step_reconfigure_edit(
         self, user_input: dict[str, Any] | None = None
@@ -305,13 +290,7 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return await self.async_step_reconfigure_edit_confirm()
         return self.async_show_form(
             step_id="reconfigure_edit",
-            data_schema=probatio.Schema(
-                {
-                    probatio.Required(CONF_MAPPING_ID): _mapping_selector(
-                        self._pending_mappings
-                    )
-                }
-            ),
+            data_schema=_row_selection_schema(self._pending_mappings, CONF_MAPPING_ID),
         )
 
     async def async_step_reconfigure_edit_confirm(
@@ -322,7 +301,6 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         current = self._selected_mapping()
         if current is None:
             return self.async_abort(reason="invalid_mapping_identity")
-        defaults = _mapping_form_defaults(self.hass, current)
         errors: dict[str, str] = {}
         if user_input is not None:
             try:
@@ -368,7 +346,9 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="reconfigure_edit_confirm",
             data_schema=_mapping_schema(
-                defaults if user_input is None else user_input,
+                _mapping_form_defaults(self.hass, current)
+                if user_input is None
+                else user_input,
                 include_confirmation=True,
             ),
             errors=errors,
@@ -386,13 +366,7 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return await self.async_step_reconfigure_remove_confirm()
         return self.async_show_form(
             step_id="reconfigure_remove",
-            data_schema=probatio.Schema(
-                {
-                    probatio.Required(CONF_MAPPING_ID): _mapping_selector(
-                        self._pending_mappings
-                    )
-                }
-            ),
+            data_schema=_row_selection_schema(self._pending_mappings, CONF_MAPPING_ID),
         )
 
     async def async_step_reconfigure_remove_confirm(
@@ -403,29 +377,27 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         current = self._selected_mapping()
         if current is None:
             return self.async_abort(reason="invalid_mapping_identity")
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            if not user_input.get(CONF_CONFIRM_CHANGE, False):
-                errors["base"] = "confirmation_required"
-            else:
-                self._pending_mappings = [
-                    mapping
-                    for mapping in self._pending_mappings
-                    if mapping[CONF_MAPPING_ID] != self._selected_mapping_id
-                ]
-                self._selected_mapping_id = None
-                return await self.async_step_reconfigure()
+        if user_input is not None and user_input.get(CONF_CONFIRM_CHANGE, False):
+            self._pending_mappings = [
+                mapping
+                for mapping in self._pending_mappings
+                if mapping[CONF_MAPPING_ID] != self._selected_mapping_id
+            ]
+            self._selected_mapping_id = None
+            return await self.async_step_reconfigure()
+        return self._show_removal_confirmation(
+            "reconfigure_remove_confirm", current[CONF_NAME], user_input
+        )
+
+    def _show_removal_confirmation(
+        self, step_id: str, name: str, user_input: dict[str, Any] | None
+    ) -> ConfigFlowResult:
+        confirm = probatio.Required(CONF_CONFIRM_CHANGE, default=False)
         return self.async_show_form(
-            step_id="reconfigure_remove_confirm",
-            data_schema=probatio.Schema(
-                {
-                    probatio.Required(
-                        CONF_CONFIRM_CHANGE, default=False
-                    ): BOOLEAN_SELECTOR
-                }
-            ),
-            errors=errors,
-            description_placeholders={"name": current[CONF_NAME]},
+            step_id=step_id,
+            data_schema=probatio.Schema({confirm: BOOLEAN_SELECTOR}),
+            errors={"base": "confirmation_required"} if user_input is not None else {},
+            description_placeholders={"name": name},
         )
 
     async def async_step_reconfigure_finish(
@@ -437,15 +409,14 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         original_data = self._original_data
         if (
             original_data is None
-            or dict(entry.data) != original_data
-            or dict(entry.options) != self._original_options
+            or entry.data != original_data
+            or entry.options != self._original_options
         ):
             return self.async_abort(reason="configuration_changed")
 
-        accepted_data = deepcopy(original_data)
-        accepted_data[CONF_MAPPINGS] = deepcopy(self._pending_mappings)
+        accepted_data = {**original_data, CONF_MAPPINGS: self._pending_mappings}
         if self._pending_datapoints or CONF_DATAPOINTS in original_data:
-            accepted_data[CONF_DATAPOINTS] = deepcopy(self._pending_datapoints)
+            accepted_data[CONF_DATAPOINTS] = self._pending_datapoints
 
         if user_input is None and accepted_data != original_data:
             return self.async_show_form(
@@ -461,7 +432,7 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         return self.async_update_reload_and_abort(
             entry,
-            data=accepted_data,
+            data=deepcopy(accepted_data),
             reason="reconfigure_successful",
             reload_even_if_entry_is_unchanged=False,
         )
@@ -488,7 +459,7 @@ class EcobeeUnifiedOptionsFlow(config_entries.OptionsFlowWithReload):
         if self._original_options is None:
             self._original_options = deepcopy(dict(self.config_entry.options))
             self._original_data = deepcopy(dict(self.config_entry.data))
-            self._pending_options = deepcopy(self._original_options)
+            self._pending_options = self._original_options.copy()
         if user_input is not None:
             if self._configuration_changed():
                 return self.async_abort(reason="configuration_changed")
@@ -527,13 +498,11 @@ class EcobeeUnifiedOptionsFlow(config_entries.OptionsFlowWithReload):
 
     def _configuration_changed(self) -> bool:
         return (
-            dict(self.config_entry.options) != self._original_options
-            or dict(self.config_entry.data) != self._original_data
+            self.config_entry.options != self._original_options
+            or self.config_entry.data != self._original_data
         )
 
     def _save_options(self) -> ConfigFlowResult:
-        if self._configuration_changed():
-            return self.async_abort(reason="configuration_changed")
         return self.async_create_entry(title="", data=deepcopy(self._pending_options))
 
     async def async_step_read_policy_mapping(
@@ -545,15 +514,13 @@ class EcobeeUnifiedOptionsFlow(config_entries.OptionsFlowWithReload):
         mappings = (self._original_data or {}).get(CONF_MAPPINGS, [])
         if user_input is not None:
             selected = str(user_input[CONF_MAPPING_ID])
-            if sum(row.get(CONF_MAPPING_ID) == selected for row in mappings) != 1:
+            if _single_row(mappings, CONF_MAPPING_ID, selected) is None:
                 return self.async_abort(reason="invalid_mapping_identity")
             self._selected_mapping_id = selected
             return await self.async_step_read_policy()
         return self.async_show_form(
             step_id="read_policy_mapping",
-            data_schema=probatio.Schema(
-                {probatio.Required(CONF_MAPPING_ID): _mapping_selector(mappings)}
-            ),
+            data_schema=_row_selection_schema(mappings, CONF_MAPPING_ID),
         )
 
     async def async_step_read_policy(
@@ -574,8 +541,8 @@ class EcobeeUnifiedOptionsFlow(config_entries.OptionsFlowWithReload):
             ):
                 errors["base"] = "invalid_read_policy"
             else:
-                self._pending_options[CONF_READ_POLICIES] = deepcopy(policies) | {
-                    selected: deepcopy(current)
+                self._pending_options[CONF_READ_POLICIES] = policies | {
+                    selected: current
                     | {field: user_input[field] for field in READ_POLICY_FIELDS}
                 }
                 if user_input.get("configure_another", False):
@@ -600,14 +567,15 @@ class EcobeeUnifiedOptionsFlow(config_entries.OptionsFlowWithReload):
         )
 
 
-# (min, max, step) seconds, shared by the selector and the validator.
-_STALE_SECONDS_RANGE = (300, 7200, 60)
-_CONFIRMATION_SECONDS_RANGE = (300, 1800, 30)
+_TIMING_OPTION_RANGES = {
+    CONF_ECOBEE_STALE_SECONDS: (300, 7200, 60),
+    CONF_CONFIRMATION_SECONDS: (300, 1800, 30),
+}
 
 
 def _options_schema(defaults: dict[str, Any]) -> probatio.Schema:
-    def selector(minimum: int, maximum: int, step: int) -> NumberSelector:
-        return NumberSelector(
+    schema: dict[probatio.Marker, Any] = {
+        probatio.Required(field, default=defaults[field]): NumberSelector(
             NumberSelectorConfig(
                 min=minimum,
                 max=maximum,
@@ -615,29 +583,23 @@ def _options_schema(defaults: dict[str, Any]) -> probatio.Schema:
                 mode=NumberSelectorMode.BOX,
             )
         )
-
-    return probatio.Schema(
-        {
-            probatio.Required(
-                CONF_ECOBEE_STALE_SECONDS,
-                default=defaults[CONF_ECOBEE_STALE_SECONDS],
-            ): selector(*_STALE_SECONDS_RANGE),
-            probatio.Required(
-                CONF_CONFIRMATION_SECONDS,
-                default=defaults[CONF_CONFIRMATION_SECONDS],
-            ): selector(*_CONFIRMATION_SECONDS_RANGE),
-            probatio.Required(
-                CONF_RELOAD_SILENT_TEMPERATURE_SOURCE,
-                default=defaults[CONF_RELOAD_SILENT_TEMPERATURE_SOURCE],
-            ): BOOLEAN_SELECTOR,
-            probatio.Optional(
-                "configure_read_policy",
-                description={
-                    "suggested_value": defaults.get("configure_read_policy", False)
-                },
-            ): BOOLEAN_SELECTOR,
-        }
-    )
+        for field, (minimum, maximum, step) in _TIMING_OPTION_RANGES.items()
+    }
+    schema[
+        probatio.Required(
+            CONF_RELOAD_SILENT_TEMPERATURE_SOURCE,
+            default=defaults[CONF_RELOAD_SILENT_TEMPERATURE_SOURCE],
+        )
+    ] = BOOLEAN_SELECTOR
+    schema[
+        probatio.Optional(
+            "configure_read_policy",
+            description={
+                "suggested_value": defaults.get("configure_read_policy", False)
+            },
+        )
+    ] = BOOLEAN_SELECTOR
+    return probatio.Schema(schema)
 
 
 def _validate_timing_options(user_input: dict[str, Any]) -> dict[str, int]:
@@ -660,10 +622,6 @@ def _validate_timing_options(user_input: dict[str, Any]) -> dict[str, int]:
         return int(number)
 
     return {
-        CONF_ECOBEE_STALE_SECONDS: validate(
-            user_input[CONF_ECOBEE_STALE_SECONDS], *_STALE_SECONDS_RANGE
-        ),
-        CONF_CONFIRMATION_SECONDS: validate(
-            user_input[CONF_CONFIRMATION_SECONDS], *_CONFIRMATION_SECONDS_RANGE
-        ),
+        field: validate(user_input[field], *limits)
+        for field, limits in _TIMING_OPTION_RANGES.items()
     }

@@ -64,9 +64,7 @@ def climate_temperature_unit(
     """
 
     serialized = attributes.get("temperature_unit")
-    if isinstance(serialized, str) and serialized in {
-        unit.value for unit in UnitOfTemperature
-    }:
+    if isinstance(serialized, str) and serialized in UnitOfTemperature:
         return serialized
     if use_unit_attribute:
         return attributes.get(
@@ -104,12 +102,10 @@ def sensor_contract_valid(
 ) -> bool:
     """Validate one sensor's physical quantity, unit, and bounded state shape."""
 
-    registry = er.async_get(hass)
-    entity_id = er.async_resolve_entity_id(registry, entity_reference)
-    entry = registry.async_get(entity_id) if entity_id else None
-    state = hass.states.get(entity_id) if entity_id else None
+    entry = er.async_get(hass).async_get(entity_reference)
     if entry is None:
         return False
+    state = hass.states.get(entry.entity_id)
     # A sensor's live value may use a user-selected unit or device class. Native
     # registry metadata must never relabel an explicitly different live value.
     attributes = state.attributes if state else {}
@@ -135,9 +131,7 @@ def temperature_source_unit(
     availability, association, conversion, and physical limits have other owners.
     """
 
-    registry = er.async_get(hass)
-    entity_id = er.async_resolve_entity_id(registry, entity_reference)
-    entry = registry.async_get(entity_id) if entity_id else None
+    entry = er.async_get(hass).async_get(entity_reference)
     if entry is None:
         return None
     state = hass.states.get(entry.entity_id)
@@ -173,9 +167,7 @@ def homekit_action_contract_valid(
     writer availability are separate caller checks.
     """
 
-    registry = er.async_get(hass)
-    entity_id = er.async_resolve_entity_id(registry, entity_reference)
-    entry = registry.async_get(entity_id) if entity_id else None
+    entry = er.async_get(hass).async_get(entity_reference)
     expected_domain = "select" if role == "preset" else "button"
     if (
         entry is None
@@ -211,9 +203,7 @@ def homekit_action_contract_valid(
 def _device_for_reference(
     hass: HomeAssistant, entity_reference: str
 ) -> dr.DeviceEntry | None:
-    registry = er.async_get(hass)
-    entity_id = er.async_resolve_entity_id(registry, entity_reference)
-    entry = registry.async_get(entity_id) if entity_id else None
+    entry = er.async_get(hass).async_get(entity_reference)
     if entry is None or entry.device_id is None:
         return None
     device = dr.async_get(hass).async_get(entry.device_id)

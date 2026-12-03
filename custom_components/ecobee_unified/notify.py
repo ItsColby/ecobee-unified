@@ -10,11 +10,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import SUFFIX_NOTIFICATION
 from .entity import EcobeeUnifiedEntity
-from .manager import MappingManager
-from .models import MappingConfig
 from .runtime import EcobeeUnifiedConfigEntry
 
-# The manager serializes writes per mapping; independent thermostats may run concurrently.
 PARALLEL_UPDATES = 0
 
 
@@ -36,13 +33,7 @@ async def async_setup_entry(
 class EcobeeUnifiedNotify(EcobeeUnifiedEntity, NotifyEntity):
     """Forward a display message through one mapped Ecobee notify writer."""
 
-    def __init__(self, manager: MappingManager, mapping: MappingConfig) -> None:
-        super().__init__(
-            manager,
-            mapping,
-            SUFFIX_NOTIFICATION,
-            SUFFIX_NOTIFICATION,
-        )
+    _unique_id_suffix = SUFFIX_NOTIFICATION
 
     @property
     @override

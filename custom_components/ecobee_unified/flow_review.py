@@ -25,7 +25,18 @@ from .const import (
     DOMAIN,
     NAME,
 )
-from .flow_mappings import OPTIONAL_SOURCE_KEYS
+
+_MAPPING_SOURCE_LABELS = {
+    CONF_HOMEKIT_ENTITY: "HomeKit thermostat",
+    CONF_ECOBEE_ENTITY: "Ecobee thermostat",
+    CONF_HOMEKIT_PRESET_ENTITY: "Comfort profile action",
+    CONF_HOMEKIT_CLEAR_HOLD_ENTITY: "Clear hold action",
+    CONF_HOMEKIT_TEMPERATURE_ENTITY: "Physical temperature",
+    CONF_ECOBEE_AQI_ENTITY: "Air quality index",
+    CONF_ECOBEE_CO2_ENTITY: "Carbon dioxide",
+    CONF_ECOBEE_VOC_ENTITY: "VOC",
+    CONF_ECOBEE_NOTIFY_ENTITY: "Notification action",
+}
 
 
 def _review_text(value: Any) -> str:
@@ -39,9 +50,7 @@ def _review_entity(
 ) -> str:
     if not reference:
         return "Not selected"
-    registry = er.async_get(hass)
-    entity_id = er.async_resolve_entity_id(registry, str(reference))
-    entry = registry.async_get(entity_id) if entity_id else None
+    entry = er.async_get(hass).async_get(str(reference))
     if entry is None:
         return str(reference) if "." in str(reference) else "Unavailable saved source"
     state = hass.states.get(entry.entity_id)
@@ -59,7 +68,6 @@ def _review_entity(
         "battery_notes": "Battery Notes",
     }.get(entry.platform, entry.platform.replace("_", " "))
     label = f"{name} ({platform})"
-    # Native entity IDs disambiguate equal friendly names only when necessary.
     return f"{label} [{entry.entity_id}]" if ambiguous and label in ambiguous else label
 
 
@@ -90,17 +98,7 @@ def _review_details(
 ) -> dict[str, str]:
     details = {"Name": str(row.get("name", "Unnamed"))}
     if collection == CONF_MAPPINGS:
-        for field, label in (
-            (CONF_HOMEKIT_ENTITY, "HomeKit thermostat"),
-            (CONF_ECOBEE_ENTITY, "Ecobee thermostat"),
-            (CONF_HOMEKIT_PRESET_ENTITY, "Comfort profile action"),
-            (CONF_HOMEKIT_CLEAR_HOLD_ENTITY, "Clear hold action"),
-            (CONF_HOMEKIT_TEMPERATURE_ENTITY, "Physical temperature"),
-            (CONF_ECOBEE_AQI_ENTITY, "Air quality index"),
-            (CONF_ECOBEE_CO2_ENTITY, "Carbon dioxide"),
-            (CONF_ECOBEE_VOC_ENTITY, "VOC"),
-            (CONF_ECOBEE_NOTIFY_ENTITY, "Notification action"),
-        ):
+        for field, label in _MAPPING_SOURCE_LABELS.items():
             details[label] = _review_entity(hass, row.get(field), ambiguous)
         return details
     details["Meaning"] = str(row.get("semantic") or row.get("kind")).replace("_", " ")
@@ -132,14 +130,7 @@ def _review_ambiguous_entities(
     for row in rows:
         if row is None:
             continue
-        references = [
-            row.get(field)
-            for field in (
-                CONF_HOMEKIT_ENTITY,
-                CONF_ECOBEE_ENTITY,
-                *OPTIONAL_SOURCE_KEYS,
-            )
-        ]
+        references = [row.get(field) for field in _MAPPING_SOURCE_LABELS]
         references.extend(source.get("entity") for source in row.get("sources", []))
         for reference in references:
             if reference:

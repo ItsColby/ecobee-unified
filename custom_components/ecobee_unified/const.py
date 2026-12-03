@@ -50,16 +50,9 @@ DEFAULT_ECOBEE_STALE_SECONDS: Final = 1800
 DEFAULT_CONFIRMATION_SECONDS: Final = 1800
 DEFAULT_RELOAD_SILENT_TEMPERATURE_SOURCE: Final = False
 
-# Opt-in recovery reloads the HomeKit source entry at most once per cooldown, so
-# a reload that does not restore the precise sensor escalates to a Repair
-# instead of looping.
+# See docs/architecture.md for HomeKit silence recovery and pair settling.
 SILENT_TEMPERATURE_RELOAD_COOLDOWN_SECONDS: Final = 6 * 60 * 60
 HOMEKIT_SOURCE_DOMAIN: Final = "homekit_controller"
-
-# HomeKit accessories can emit the climate's serialized whole-degree value and
-# their precise temperature characteristic as separate state changes from one
-# physical observation. Keep this short and internal: it is transport settling,
-# not a user policy or a source-freshness decision.
 HOMEKIT_PAIR_SETTLE_SECONDS: Final = 0.25
 
 SERVICE_RESUME_PROGRAM: Final = "resume_program"

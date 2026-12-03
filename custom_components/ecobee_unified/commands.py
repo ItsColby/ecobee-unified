@@ -28,7 +28,6 @@ class CommandTracker:
 
     def __init__(self, clock: Callable[[], float] = monotonic) -> None:
         self._clock = clock
-        self._revisions: dict[str, int] = {}
         self._commands: dict[str, PendingCommand] = {}
 
     def begin(
@@ -36,8 +35,8 @@ class CommandTracker:
     ) -> int:
         """Start a new revision, superseding any earlier command."""
 
-        revision = self._revisions.get(mapping_id, 0) + 1
-        self._revisions[mapping_id] = revision
+        previous = self._commands.get(mapping_id)
+        revision = previous.revision + 1 if previous is not None else 1
         self._commands[mapping_id] = PendingCommand(
             revision=revision,
             operation=operation,
@@ -51,12 +50,8 @@ class CommandTracker:
     ) -> bool:
         """Confirm only if the observation belongs to the current revision."""
 
-        command = self._commands.get(mapping_id)
-        if (
-            command is None
-            or command.revision != revision
-            or command.status is not CommandStatus.PENDING
-        ):
+        command = self._pending_command(mapping_id)
+        if command is None or command.revision != revision:
             return False
         if not command_matches(snapshot, command.expected):
             command.matching_observation_pending = False
@@ -68,14 +63,10 @@ class CommandTracker:
         return True
 
     def accept_write(self, mapping_id: str, revision: int) -> bool:
-        """Allow observations only after the current writer call succeeds."""
+        """Enable confirmation for the current revision after writer success."""
 
-        command = self._commands.get(mapping_id)
-        if (
-            command is None
-            or command.revision != revision
-            or command.status is not CommandStatus.PENDING
-        ):
+        command = self._pending_command(mapping_id)
+        if command is None or command.revision != revision:
             return False
         command.writer_accepted = True
         if command.matching_observation_pending:
@@ -97,31 +88,17 @@ class CommandTracker:
 
         return self._set_status(mapping_id, revision, CommandStatus.UNCONFIRMED)
 
-    def current_revision(self, mapping_id: str) -> int | None:
-        """Return the revision an arriving observation belongs to."""
-
-        command = self._commands.get(mapping_id)
-        return command.revision if command else None
-
     def pending_revision(self, mapping_id: str) -> int | None:
         """Return the current revision only while confirmation is pending."""
 
-        command = self._commands.get(mapping_id)
-        return (
-            command.revision
-            if command is not None and command.status is CommandStatus.PENDING
-            else None
-        )
+        command = self._pending_command(mapping_id)
+        return command.revision if command is not None else None
 
     def pending_operation(self, mapping_id: str) -> str | None:
         """Return the current operation only while confirmation is pending."""
 
-        command = self._commands.get(mapping_id)
-        return (
-            command.operation
-            if command is not None and command.status is CommandStatus.PENDING
-            else None
-        )
+        command = self._pending_command(mapping_id)
+        return command.operation if command is not None else None
 
     def summary(self, mapping_id: str) -> CommandSummary:
         """Return a bounded projection of recent command state."""
@@ -136,15 +113,17 @@ class CommandTracker:
             age_seconds=max(0, int(self._clock() - command.started)),
         )
 
+    def _pending_command(self, mapping_id: str) -> PendingCommand | None:
+        command = self._commands.get(mapping_id)
+        if command is not None and command.status is CommandStatus.PENDING:
+            return command
+        return None
+
     def _set_status(
         self, mapping_id: str, revision: int, status: CommandStatus
     ) -> bool:
-        command = self._commands.get(mapping_id)
-        if (
-            command is None
-            or command.revision != revision
-            or command.status is not CommandStatus.PENDING
-        ):
+        command = self._pending_command(mapping_id)
+        if command is None or command.revision != revision:
             return False
         command.status = status
         return True

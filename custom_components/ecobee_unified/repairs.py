@@ -52,7 +52,6 @@ class ReloadSilentTemperatureSourceFlow(RepairsFlow):
         )
         if result != "success":
             return self.async_abort(reason=result)
-        # The manager removes the Repair once the reloaded sensor reports a new value.
         return self.async_create_entry(data={})
 
 

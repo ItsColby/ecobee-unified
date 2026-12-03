@@ -74,10 +74,7 @@ from .temperature_quality import (
     TemperatureSilence,
 )
 
-# The pinned Core's HomeKit writer honors the accessory's native granularity even
-# though its climate adapter omits target_temp_step. Physical identity remains a
-# separate per-mapping proof that is reevaluated through registry events.
-# docs/upstream-contracts.md (HomeKit write granularity) owns the proof.
+# See HomeKit write granularity in docs/upstream-contracts.md for the writer proof.
 HOMEKIT_WRITER_GRANULARITY_PROVEN = True
 
 
@@ -198,15 +195,14 @@ class MappingManager(CommandRunner):
 
         snapshot = self.snapshot(mapping_id)
         mapping = self._mapping_by_id[mapping_id]
-        references = {
-            "homekit": mapping.homekit_entity,
-            "ecobee": mapping.ecobee_entity,
-            "homekit_preset": mapping.homekit_preset_entity,
-            "homekit_temperature": mapping.homekit_temperature_entity,
-            "air_quality_index": mapping.ecobee_aqi_entity,
-            "co2": mapping.ecobee_co2_entity,
-            "voc": mapping.ecobee_voc_entity,
-        }
+        references = dict(
+            (
+                ("homekit", mapping.homekit_entity),
+                ("homekit_preset", mapping.homekit_preset_entity),
+                ("homekit_temperature", mapping.homekit_temperature_entity),
+                *_ecobee_report_sources(mapping),
+            )
+        )
         now = dt_util.utcnow()
         ages: dict[str, int | None] = {}
         for source_name, cached_age in snapshot.source_ages.items():
@@ -279,22 +275,23 @@ class MappingManager(CommandRunner):
             if physical_identity_proven
             else self._invalid_source(ecobee_observed)
         )
-        homekit_preset = self._optional_raw_source(
-            mapping.homekit_preset_entity,
-            None,
-            now=now,
-            report_times=report_times,
-            required_device_id=homekit_device_id,
-        )
-        if (
-            homekit_preset is not None
-            and homekit_preset.health in {SourceHealth.HEALTHY, SourceHealth.UNKNOWN}
-            and mapping.homekit_preset_entity is not None
-            and not homekit_action_contract_valid(
-                self.hass, mapping.homekit_preset_entity, "preset"
+        homekit_preset = None
+        homekit_preset_writable = False
+        if preset_reference := mapping.homekit_preset_entity:
+            homekit_preset = self._raw_source(
+                preset_reference,
+                None,
+                now=now,
+                report_times=report_times,
+                required_device_id=homekit_device_id,
+                require_matching_device=True,
             )
-        ):
-            homekit_preset = self._invalid_source(homekit_preset)
+            if homekit_preset.health in {SourceHealth.HEALTHY, SourceHealth.UNKNOWN}:
+                homekit_preset_writable = homekit_action_contract_valid(
+                    self.hass, preset_reference, "preset"
+                )
+                if not homekit_preset_writable:
+                    homekit_preset = self._invalid_source(homekit_preset)
         homekit_temperature = self._temperature_raw_source(
             mapping.homekit_temperature_entity,
             homekit,
@@ -332,12 +329,10 @@ class MappingManager(CommandRunner):
                 (mapping.ecobee_voc_entity, "voc"),
             )
         )
-        homekit_clear_hold_writable = self._homekit_action_available(
-            mapping, "clear_hold"
+        homekit_clear_hold_writable = (
+            self._homekit_action_writer(mapping, "clear_hold") is not None
         )
-        homekit_preset_writable = self._homekit_action_available(mapping, "preset")
         snapshot = build_snapshot(
-            mapping_id,
             homekit,
             ecobee,
             homekit_preset=homekit_preset,
@@ -359,10 +354,11 @@ class MappingManager(CommandRunner):
             ),
             ecobee_notify_writable=(
                 physical_identity_proven
-                and self._writer_available(
+                and self._writer_entity_id(
                     mapping.ecobee_notify_entity,
                     required_device_id=ecobee_device_id,
                 )
+                is not None
             ),
         )
         if observation_revision is not None and self._tracker.observe(
@@ -372,15 +368,13 @@ class MappingManager(CommandRunner):
             self._subscribe_state_reports()
             snapshot = replace(snapshot, command=self._tracker.summary(mapping_id))
         self._snapshots[mapping_id] = snapshot
-        stale_inputs = [(ecobee, ecobee_stale_seconds)]
-        stale_inputs.extend(
-            (source, ecobee_stale_seconds)
-            for source in cloud_sensors
-            if source is not None
-        )
         silence = self._temperature_silence.get(mapping_id)
         self._schedule_stale_refresh(
-            mapping_id, stale_inputs, silence.deadline(now) if silence else None, now
+            mapping_id,
+            (ecobee, *cloud_sensors),
+            ecobee_stale_seconds,
+            silence.deadline(now) if silence else None,
+            now,
         )
         self._refresh_mapping_issue(mapping)
         self._handle_temperature_silence(mapping, temperature_silent)
@@ -393,25 +387,13 @@ class MappingManager(CommandRunner):
             return
         entity_id = event.data["entity_id"]
         for mapping in self.mappings:
-            if entity_id not in {
-                resolved
+            if not any(
+                reference and entity_id == self.resolve_entity_id(reference)
                 for reference in _source_references(mapping)
-                if reference and (resolved := self.resolve_entity_id(reference))
-            }:
+            ):
                 continue
             self._record_climate_temperature_change(mapping, entity_id, event)
-            operation = self._tracker.pending_operation(mapping.mapping_id)
-            expected_reference = self._confirmation_reference(mapping, operation)
-            expected_observer = (
-                self.resolve_entity_id(expected_reference)
-                if expected_reference
-                else None
-            )
-            observation_revision = (
-                self._tracker.current_revision(mapping.mapping_id)
-                if operation is not None and entity_id == expected_observer
-                else None
-            )
+            observation_revision = self._observation_revision(mapping, entity_id)
             new_state = event.data["new_state"]
             report_times = (
                 {entity_id: new_state.last_updated} if new_state is not None else None
@@ -421,8 +403,7 @@ class MappingManager(CommandRunner):
             ):
                 self._schedule_homekit_settle(mapping.mapping_id, report_times)
                 continue
-            pending_report_times = self._cancel_homekit_settle(mapping.mapping_id)
-            merged_report_times = pending_report_times
+            merged_report_times = self._cancel_homekit_settle(mapping.mapping_id)
             if report_times is not None:
                 merged_report_times.update(report_times)
             self.refresh_mapping(
@@ -441,15 +422,11 @@ class MappingManager(CommandRunner):
 
         if mapping.homekit_temperature_entity is None:
             return False
-        paired_entity_ids = {
-            resolved
-            for reference in (
-                mapping.homekit_entity,
-                mapping.homekit_temperature_entity,
-            )
-            if (resolved := self.resolve_entity_id(reference)) is not None
-        }
-        if entity_id not in paired_entity_ids:
+        precise_entity_id = self.resolve_entity_id(mapping.homekit_temperature_entity)
+        if entity_id not in (
+            self.resolve_entity_id(mapping.homekit_entity),
+            precise_entity_id,
+        ):
             return False
         old_state = event.data.get("old_state")
         new_state = event.data["new_state"]
@@ -461,7 +438,6 @@ class MappingManager(CommandRunner):
             or new_state.state in unavailable_states
         ):
             return False
-        precise_entity_id = self.resolve_entity_id(mapping.homekit_temperature_entity)
         if entity_id == precise_entity_id:
             return True
         return old_state.attributes.get(
@@ -512,17 +488,11 @@ class MappingManager(CommandRunner):
     ) -> SourceIdentity | None:
         """Identify actual registry associations independently of entity names."""
 
+        if not mapping.homekit_temperature_entity:
+            return None
         registry = er.async_get(self.hass)
-        entries = [
-            registry.async_get(entity_id)
-            if reference and (entity_id := self.resolve_entity_id(reference))
-            else None
-            for reference in (
-                mapping.homekit_entity,
-                mapping.homekit_temperature_entity,
-            )
-        ]
-        climate, precise = entries
+        climate = registry.async_get(mapping.homekit_entity)
+        precise = registry.async_get(mapping.homekit_temperature_entity)
         if (
             climate is None
             or precise is None
@@ -541,7 +511,7 @@ class MappingManager(CommandRunner):
         *,
         pair_settled: bool,
         confirmation: TemperatureObservation | None,
-        silent: bool = False,
+        silent: bool,
     ) -> bool:
         """Keep confirmed rejected values out until this source changes and agrees."""
 
@@ -692,16 +662,8 @@ class MappingManager(CommandRunner):
         if mapping.homekit_temperature_entity is None:
             return None
         registry = er.async_get(self.hass)
-        entries = [
-            registry.async_get(entity_id)
-            if (entity_id := self.resolve_entity_id(reference))
-            else None
-            for reference in (
-                mapping.homekit_entity,
-                mapping.homekit_temperature_entity,
-            )
-        ]
-        climate, precise = entries
+        climate = registry.async_get(mapping.homekit_entity)
+        precise = registry.async_get(mapping.homekit_temperature_entity)
         if (
             climate is None
             or precise is None
@@ -717,7 +679,7 @@ class MappingManager(CommandRunner):
         return source_entry.entry_id
 
     def _handle_temperature_silence(self, mapping: MappingConfig, silent: bool) -> None:
-        """Reload the silent sensor's source once per cooldown, else raise a Repair."""
+        """Raise a silence Repair even when automatic recovery is queued."""
 
         issue_id = silent_temperature_issue_id(mapping.mapping_id)
         if not silent:
@@ -774,8 +736,7 @@ class MappingManager(CommandRunner):
     def _homekit_entry_id(self, mapping: MappingConfig) -> str | None:
         """Resolve the shared lifecycle owner, even without a precise selection."""
 
-        entity_id = self.resolve_entity_id(mapping.homekit_entity)
-        entry = er.async_get(self.hass).async_get(entity_id) if entity_id else None
+        entry = er.async_get(self.hass).async_get(mapping.homekit_entity)
         return entry.config_entry_id if entry else None
 
     def _source_has_commands(self, source_entry_id: str) -> bool:
@@ -857,7 +818,6 @@ class MappingManager(CommandRunner):
             self._silent_source_reloads[source_entry_id] = dt_util.utcnow()
             reloaded = await self.hass.config_entries.async_reload(source_entry_id)
             if reloaded and not self._stopped.is_set():
-                # Pre-reload evidence cannot describe the reloaded source.
                 recovered = tuple(
                     other
                     for other in self.mappings
@@ -892,28 +852,12 @@ class MappingManager(CommandRunner):
 
         entity_id = event.data["entity_id"]
         for mapping in self.mappings:
-            operation = self._tracker.pending_operation(mapping.mapping_id)
-            expected_reference = self._confirmation_reference(mapping, operation)
-            expected_observer = (
-                self.resolve_entity_id(expected_reference)
-                if expected_reference
-                else None
-            )
-            revision = (
-                self._tracker.pending_revision(mapping.mapping_id)
-                if operation is not None and entity_id == expected_observer
-                else None
-            )
+            revision = self._observation_revision(mapping, entity_id)
             stale_recovery = any(
                 entity_id == self.resolve_entity_id(reference)
                 and self.snapshot(mapping.mapping_id).source_health.get(health_key)
                 is SourceHealth.STALE
-                for reference, health_key in (
-                    (mapping.ecobee_entity, "ecobee"),
-                    (mapping.ecobee_aqi_entity, "air_quality_index"),
-                    (mapping.ecobee_co2_entity, "co2"),
-                    (mapping.ecobee_voc_entity, "voc"),
-                )
+                for health_key, reference in _ecobee_report_sources(mapping)
                 if reference is not None
             )
             if revision is None and not stale_recovery:
@@ -923,6 +867,15 @@ class MappingManager(CommandRunner):
                 observation_revision=revision,
                 report_times={entity_id: event.data["last_reported"]},
             )
+
+    def _observation_revision(
+        self, mapping: MappingConfig, entity_id: str
+    ) -> int | None:
+        operation = self._tracker.pending_operation(mapping.mapping_id)
+        reference = self._confirmation_reference(mapping, operation)
+        if reference and entity_id == self.resolve_entity_id(reference):
+            return self._tracker.pending_revision(mapping.mapping_id)
+        return None
 
     @callback
     def _handle_entity_registry_event(
@@ -999,7 +952,8 @@ class MappingManager(CommandRunner):
     def _schedule_stale_refresh(
         self,
         mapping_id: str,
-        sources: list[tuple[RawSource, int]],
+        sources: tuple[RawSource | None, ...],
+        stale_seconds: int,
         silence_deadline: datetime | None,
         now: datetime,
     ) -> None:
@@ -1007,8 +961,10 @@ class MappingManager(CommandRunner):
             unsubscribe()
         delays = [
             max(1.0, stale_seconds - source.age_seconds + 1)
-            for source, stale_seconds in sources
-            if source.health is SourceHealth.HEALTHY and source.age_seconds is not None
+            for source in sources
+            if source is not None
+            and source.health is SourceHealth.HEALTHY
+            and source.age_seconds is not None
         ]
         if silence_deadline is not None:
             delays.append((silence_deadline - now).total_seconds())
@@ -1053,12 +1009,7 @@ class MappingManager(CommandRunner):
         for mapping in self.mappings:
             observed_entity_ids.update(
                 resolved
-                for reference in (
-                    mapping.ecobee_entity,
-                    mapping.ecobee_aqi_entity,
-                    mapping.ecobee_co2_entity,
-                    mapping.ecobee_voc_entity,
-                )
+                for _, reference in _ecobee_report_sources(mapping)
                 if reference and (resolved := self.resolve_entity_id(reference))
             )
             operation = self._tracker.pending_operation(mapping.mapping_id)
@@ -1066,14 +1017,10 @@ class MappingManager(CommandRunner):
                 continue
             reference = self._confirmation_reference(mapping, operation)
             if (
-                reference == mapping.ecobee_entity
-                and physical_identity_status(
-                    self.hass, mapping.homekit_entity, mapping.ecobee_entity
-                )
-                is not PhysicalIdentityStatus.MATCH
+                reference
+                and reference != mapping.ecobee_entity
+                and (resolved := self.resolve_entity_id(reference))
             ):
-                continue
-            if reference and (resolved := self.resolve_entity_id(reference)):
                 observed_entity_ids.add(resolved)
         self._unsub_state_report = (
             async_track_state_report_event(
@@ -1087,7 +1034,6 @@ class MappingManager(CommandRunner):
         """Relink unified entities when their HomeKit source device changes."""
 
         registry = er.async_get(self.hass)
-        device_registry = dr.async_get(self.hass)
         mapping_by_unique_id = {
             unique_id: mapping
             for mapping in self.mappings
@@ -1095,24 +1041,27 @@ class MappingManager(CommandRunner):
         }
         for helper_entry in er.async_entries_for_config_entry(registry, self.entry_id):
             mapping = mapping_by_unique_id.get(helper_entry.unique_id)
-            if mapping is None or helper_entry.config_entry_id != self.entry_id:
+            if mapping is None:
                 continue
-            source_entity_id = self.resolve_entity_id(mapping.homekit_entity)
-            source_entry = (
-                registry.async_get(source_entity_id) if source_entity_id else None
-            )
-            source_device_id = (
-                source_entry.device_id
-                if source_entry is not None
-                and source_entry.device_id is not None
-                and device_registry.async_get(source_entry.device_id) is not None
-                else None
-            )
+            source_device_id = self._source_device_id(mapping.homekit_entity)
             if helper_entry.device_id == source_device_id:
                 continue
             registry.async_update_entity(
                 helper_entry.entity_id, device_id=source_device_id
             )
+
+
+def _ecobee_report_sources(
+    mapping: MappingConfig,
+) -> tuple[tuple[str, str | None], ...]:
+    """Return the cadence-backed Ecobee sources by health key."""
+
+    return (
+        ("ecobee", mapping.ecobee_entity),
+        ("air_quality_index", mapping.ecobee_aqi_entity),
+        ("co2", mapping.ecobee_co2_entity),
+        ("voc", mapping.ecobee_voc_entity),
+    )
 
 
 def _source_references(mapping: MappingConfig) -> tuple[str | None, ...]:

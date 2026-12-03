@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
-from math import isfinite
-from typing import Any, get_args
+from typing import Any, Literal, cast, get_args
 from uuid import uuid4
 
 import probatio
@@ -27,6 +26,7 @@ from .datapoints import (
     DatapointConfig,
     DatapointKind,
     SourceBinding,
+    _finite_number,
     validate_datapoint,
     validate_datapoint_edit_sources,
 )
@@ -173,15 +173,14 @@ def _datapoint_from_input(
             if slot != "tertiary":
                 raise probatio.Invalid("datapoint_source_missing")
             continue
-        entity_id = er.async_resolve_entity_id(registry, str(selected))
-        entry = registry.async_get(entity_id) if entity_id else None
+        entry = registry.async_get(str(selected))
         if entry is None or entry.domain not in DATAPOINT_DOMAINS:
             raise probatio.Invalid("datapoint_source_missing")
         sources.append(
             SourceBinding(
                 entry.id,
-                max_age_seconds=_datapoint_seconds(
-                    user_input.get(f"{slot}_max_age_seconds"), optional=True
+                max_age_seconds=_optional_datapoint_seconds(
+                    user_input.get(f"{slot}_max_age_seconds")
                 ),
                 **{
                     suffix: str(user_input.get(f"{slot}_{suffix}", "")).strip() or None
@@ -190,45 +189,37 @@ def _datapoint_from_input(
             )
         )
     kind = str(user_input.get("kind", ""))
-    config = DatapointConfig.from_dict(
-        {
-            "datapoint_id": str(current["datapoint_id"]) if current else uuid4().hex,
-            "name": name,
-            "kind": kind,
-            "sources": [source.as_dict() for source in sources],
-            "unit": str(user_input.get("unit", "")).strip() or None,
-            "semantic": str(user_input.get("semantic", ""))
+    config = DatapointConfig(
+        datapoint_id=str(current["datapoint_id"]) if current else uuid4().hex,
+        name=name,
+        kind=cast(DatapointKind, kind),
+        sources=tuple(sources),
+        unit=str(user_input.get("unit", "")).strip() or None,
+        semantic=(
+            str(user_input.get("semantic", ""))
             if kind in {"temperature", "duration"}
-            else (current or {}).get("semantic"),
-            "time_basis": str(user_input.get("time_basis", "current")),
-            "interval_seconds": _datapoint_seconds(
-                user_input.get("interval_seconds"), optional=True, minimum=1
-            ),
-            "max_age_seconds": _datapoint_seconds(user_input.get("max_age_seconds", 0)),
-            "fallback": user_input.get("fallback", True),
-        }
+            else (current or {}).get("semantic")
+        ),
+        time_basis=cast(
+            Literal["current", "interval"], str(user_input.get("time_basis", "current"))
+        ),
+        interval_seconds=_optional_datapoint_seconds(
+            user_input.get("interval_seconds"), minimum=1
+        ),
+        max_age_seconds=_datapoint_seconds(user_input.get("max_age_seconds", 0)),
+        fallback=user_input.get("fallback", True),
     )
-    if current is not None:
-        _validate_datapoint_edit_meaning(
-            hass, DatapointConfig.from_dict(current), config
-        )
-    config = _datapoint_with_range(config, user_input, current)
+    previous = DatapointConfig.from_dict(current) if current is not None else None
+    if previous is not None:
+        _validate_datapoint_edit_meaning(hass, previous, config)
+    config = _datapoint_with_range(config, user_input, previous)
     validate_datapoint(hass, config)
     if not user_input.get("confirm_equivalence", False) and (
-        current is None or _datapoint_contract_changed(current, config)
+        previous is None or _datapoint_contract_changed(previous, config)
     ):
         raise probatio.Invalid("datapoint_equivalence_required")
     result = deepcopy(current or {})
     canonical = config.as_dict()
-    # Clear nullable owned fields before overlay; retain unknown future fields.
-    for field in (
-        "unit",
-        "interval_seconds",
-        "semantic",
-        "minimum_value",
-        "maximum_value",
-    ):
-        result.pop(field, None)
     result.update(canonical)
     old_sources = {
         (source["entity"], source.get("attribute")): source
@@ -241,14 +232,7 @@ def _datapoint_from_input(
                 for key, value in old_sources.get(
                     (source["entity"], source.get("attribute")), {}
                 ).items()
-                if key
-                not in {
-                    "entity",
-                    "attribute",
-                    "timestamp_attribute",
-                    "unit",
-                    "max_age_seconds",
-                }
+                if key not in source
             },
             **source,
         }
@@ -260,29 +244,29 @@ def _datapoint_from_input(
 def _datapoint_with_range(
     config: DatapointConfig,
     user_input: dict[str, Any],
-    current: dict[str, Any] | None,
+    previous: DatapointConfig | None,
 ) -> DatapointConfig:
     """Apply bounds in output units without reinterpreting an existing range."""
     bounds = {
         field: _datapoint_bound(user_input.get(field))
         for field in ("minimum_value", "maximum_value")
     }
-    if current is not None:
-        previous = DatapointConfig.from_dict(current)
-        if previous.unit != config.unit and any(
-            getattr(previous, field) is not None for field in bounds
-        ):
-            if any(bounds[field] != getattr(previous, field) for field in bounds):
-                raise probatio.Invalid("datapoint_range_unit_change")
-            assert previous.unit is not None and config.unit is not None
-            bounds = {
-                field: None
-                if value is None
-                else ABSOLUTE_ZERO[config.unit]
-                if value == ABSOLUTE_ZERO[previous.unit]
-                else TemperatureConverter.convert(value, previous.unit, config.unit)
-                for field, value in bounds.items()
-            }
+    if previous is not None and previous.unit != config.unit and any(
+        getattr(previous, field) is not None for field in bounds
+    ):
+        if any(bounds[field] != getattr(previous, field) for field in bounds):
+            raise probatio.Invalid("datapoint_range_unit_change")
+        assert previous.unit is not None and config.unit is not None
+        bounds = {
+            field: None
+            if value is None
+            else ABSOLUTE_ZERO[config.unit]
+            if value == ABSOLUTE_ZERO[previous.unit]
+            else TemperatureConverter.convert(value, previous.unit, config.unit)
+            for field, value in bounds.items()
+        }
+    if bounds["minimum_value"] is None and bounds["maximum_value"] is None:
+        return config
     return replace(
         config,
         minimum_value=bounds["minimum_value"],
@@ -290,24 +274,10 @@ def _datapoint_with_range(
     )
 
 
-def _finite_float(value: Any, message: str) -> float:
-    """Return one finite non-boolean number or raise one form validation error."""
-
-    if isinstance(value, bool):
-        raise probatio.Invalid(message)
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError) as err:
-        raise probatio.Invalid(message) from err
-    if not isfinite(number):
-        raise probatio.Invalid(message)
-    return number
-
-
 def _datapoint_bound(value: Any) -> float | None:
     if value in (None, ""):
         return None
-    return _finite_float(value, "invalid_accepted_range")
+    return _finite_number(value, "invalid_accepted_range", error_type=probatio.Invalid)
 
 
 def _validate_datapoint_edit_meaning(
@@ -334,21 +304,22 @@ def _validate_datapoint_edit_meaning(
     validate_datapoint_edit_sources(hass, previous, current)
 
 
-def _datapoint_seconds(
-    value: Any, *, optional: bool = False, minimum: int = 0
-) -> int | None:
-    if optional and value in (None, ""):
-        return None
-    number = _finite_float(value, "datapoint_invalid_timing")
+def _datapoint_seconds(value: Any, *, minimum: int = 0) -> int:
+    number = _finite_number(
+        value, "datapoint_invalid_timing", error_type=probatio.Invalid
+    )
     if number != int(number) or number < minimum:
         raise probatio.Invalid("datapoint_invalid_timing")
     return int(number)
 
 
+def _optional_datapoint_seconds(value: Any, *, minimum: int = 0) -> int | None:
+    return None if value in (None, "") else _datapoint_seconds(value, minimum=minimum)
+
+
 def _datapoint_contract_changed(
-    current: dict[str, Any], config: DatapointConfig
+    previous: DatapointConfig, config: DatapointConfig
 ) -> bool:
-    previous = DatapointConfig.from_dict(current)
     source_changes = [
         tuple(
             (source.entity, source.attribute, source.timestamp_attribute, source.unit)
@@ -356,15 +327,10 @@ def _datapoint_contract_changed(
         )
         for item in (previous, config)
     ]
-    return source_changes[0] != source_changes[1] or any(
-        getattr(previous, field) != getattr(config, field)
-        for field in (
-            "kind",
-            "semantic",
-            "unit",
-            "time_basis",
-            "interval_seconds",
-        )
+    return (
+        source_changes[0] != source_changes[1]
+        or previous.semantic != config.semantic
+        or previous.unit != config.unit
     )
 
 

@@ -17,5 +17,13 @@ class EcobeeUnifiedRuntime:
     manager: MappingManager
     datapoints: DatapointManager | None = None
 
+    async def async_stop(self) -> None:
+        """Fence datapoints before the mapping manager drains any source reload."""
+        try:
+            if self.datapoints is not None:
+                await self.datapoints.async_stop()
+        finally:
+            await self.manager.async_stop()
+
 
 type EcobeeUnifiedConfigEntry = ConfigEntry[EcobeeUnifiedRuntime]

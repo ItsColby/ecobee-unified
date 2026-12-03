@@ -33,6 +33,7 @@ from .models import (
     HVAC_ACTIONS,
     MappingConfig,
     NormalizedSnapshot,
+    mapping_sensor_suffixes,
 )
 from .runtime import EcobeeUnifiedConfigEntry
 
@@ -63,8 +64,6 @@ EQUIPMENT_STAGE_OPTIONS = tuple(
 )
 
 
-# Air-quality outputs mirror vendor estimates that already exist on the source
-# device, so each one is created disabled and the user opts in per entity.
 PROJECTIONS = {
     SUFFIX_EQUIPMENT_STAGE: Projection(
         suffix=SUFFIX_EQUIPMENT_STAGE,
@@ -109,19 +108,11 @@ async def async_setup_entry(
     """Set up only justified, non-duplicate cloud projections."""
 
     manager = entry.runtime_data.manager
-    entities: list[SensorEntity] = []
-    for mapping in manager.mappings:
-        suffixes = [SUFFIX_EQUIPMENT_STAGE]
-        if mapping.ecobee_aqi_entity:
-            suffixes.append(SUFFIX_AIR_QUALITY_INDEX)
-        if mapping.ecobee_co2_entity:
-            suffixes.append(SUFFIX_CO2)
-        if mapping.ecobee_voc_entity:
-            suffixes.append(SUFFIX_VOC)
-        entities.extend(
-            EcobeeCloudSensor(manager, mapping, PROJECTIONS[suffix])
-            for suffix in suffixes
-        )
+    entities: list[SensorEntity] = [
+        EcobeeCloudSensor(manager, mapping, PROJECTIONS[suffix])
+        for mapping in manager.mappings
+        for suffix in mapping_sensor_suffixes(mapping)
+    ]
     datapoints = entry.runtime_data.datapoints
     if datapoints is not None:
         entities.extend(
@@ -140,7 +131,7 @@ class EcobeeCloudSensor(EcobeeUnifiedEntity, SensorEntity):
     def __init__(
         self, manager: MappingManager, mapping: MappingConfig, projection: Projection
     ) -> None:
-        super().__init__(manager, mapping, projection.suffix, projection.suffix)
+        super().__init__(manager, mapping, projection.suffix)
         self._projection = projection
         self._attr_device_class = projection.device_class
         self._attr_native_unit_of_measurement = projection.unit

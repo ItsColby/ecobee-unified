@@ -60,8 +60,8 @@ _TEXT_LIMIT = 255
 _ECOBEE_MANUFACTURERS = frozenset({"ecobee", "ecobee inc", "ecobee inc."})
 
 
-def _text(value: Any, reason: str, *, limit: int = _TEXT_LIMIT) -> str:
-    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+def _text(value: Any, reason: str) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > _TEXT_LIMIT:
         raise ValueError(reason)
     return value
 
@@ -152,13 +152,15 @@ class DatapointConfig:
         if self.time_basis not in {"current", "interval"}:
             raise ValueError("invalid_time_basis")
         if self.time_basis == "interval":
-            if (
-                self.interval_seconds is None
-                or _nonnegative(self.interval_seconds, "invalid_interval") == 0
+            if self.interval_seconds is None or not (
+                interval_seconds := _nonnegative(
+                    self.interval_seconds, "invalid_interval"
+                )
             ):
                 raise ValueError("invalid_interval")
             if any(item.timestamp_attribute is None for item in self.sources):
                 raise ValueError("interval_timestamp_required")
+            object.__setattr__(self, "interval_seconds", interval_seconds)
         elif self.interval_seconds is not None:
             raise ValueError("unexpected_interval")
         object.__setattr__(
@@ -166,12 +168,6 @@ class DatapointConfig:
             "max_age_seconds",
             _nonnegative(self.max_age_seconds, "invalid_max_age"),
         )
-        if self.interval_seconds is not None:
-            object.__setattr__(
-                self,
-                "interval_seconds",
-                _nonnegative(self.interval_seconds, "invalid_interval"),
-            )
         if not isinstance(self.fallback, bool):
             raise ValueError("invalid_fallback")  # noqa: TRY004 -- Public validation contract.
         _optional_text(self.semantic, "invalid_semantic")
@@ -354,9 +350,7 @@ class DatapointSnapshot:
 
 
 def _registry_entry(hass: HomeAssistant, reference: str) -> er.RegistryEntry | None:
-    registry = er.async_get(hass)
-    resolved = er.async_resolve_entity_id(registry, reference)
-    entry = registry.async_get(resolved) if resolved else None
+    entry = er.async_get(hass).async_get(reference)
     # Persist registry UUIDs; an old entity_id must not silently bind a replacement.
     return entry if entry is not None and entry.id == reference else None
 
@@ -371,15 +365,10 @@ def _require_enabled(
         raise ValueError(reason)
 
 
-def _identity_error(hass: HomeAssistant, config: DatapointConfig) -> str | None:
-    """Prove Ecobee origin and a single serial, rejecting association contradictions."""
-    return _source_identity_error(hass, config.sources)
-
-
 def _source_identity_error(
     hass: HomeAssistant, sources: tuple[SourceBinding, ...]
 ) -> str | None:
-    """Reuse native device proof for one group or both sides of a source edit."""
+    """Prove common Ecobee hardware for one group or both sides of an edit."""
     devices: dict[str, dr.DeviceEntry] = {}
     platforms: dict[str, set[str]] = {}
     for binding in sources:
@@ -428,7 +417,7 @@ def _compare_devices(
             return "source_identity_unproven"
     if len(identities) > 1:
         return "source_identity_mismatch"
-    return None if proven_ecobee and identities else "source_identity_unproven"
+    return None if proven_ecobee else "source_identity_unproven"
 
 
 def validate_datapoint_edit_sources(
@@ -479,9 +468,8 @@ def _edit_roles(hass: HomeAssistant, config: DatapointConfig) -> set[tuple[str, 
 
 def _observation_role_error(hass: HomeAssistant, config: DatapointConfig) -> str | None:
     """Reject known contradictions independently of individual source availability."""
-    if config.kind == "configured_membership":
-        # Both admitted membership bases are intentional alternatives; the selected
-        # source retains its active-preset/program context instead of asserting sameness.
+    if config.kind not in {"temperature", "humidity"}:
+        # Active-preset and program membership are intentional alternatives.
         return None
     roles = {token[1] for token in _edit_roles(hass, config) if token[0] == "role"}
     return "source_observation_role_mismatch" if len(roles) > 1 else None
@@ -570,12 +558,18 @@ def _source_metadata(
     binding: SourceBinding,
     entry: er.RegistryEntry,
     state: State | None,
-) -> str | None:
+) -> tuple[str | None, ValueRepresentation | None]:
     attributes = state.attributes if state is not None else {}
-    if config.kind == "profile":
+    representation = (
         _profile_representation(hass, entry, binding)
+        if config.kind == "profile"
+        else None
+    )
     if binding.attribute is not None:
-        return _attribute_metadata(hass, config, binding, entry, attributes)
+        return (
+            _attribute_metadata(hass, config, binding, entry, attributes),
+            representation,
+        )
     if config.kind == "configured_membership":
         raise ValueError("membership_attribute_required")
     domains = {"binary_sensor"} if config.kind in BINARY_KINDS else {"sensor"}
@@ -612,7 +606,7 @@ def _source_metadata(
     ):
         raise ValueError("temperature_semantic_mismatch")
     unit = attributes.get(ATTR_UNIT_OF_MEASUREMENT, entry.unit_of_measurement)
-    return _assert_unit(binding, unit)
+    return _assert_unit(binding, unit), representation
 
 
 def _profile_representation(
@@ -657,10 +651,7 @@ def _attribute_metadata(
     known: dict[str, tuple[str, str | None]] = {}
     if entry.domain == "climate":
         known = {
-            "current_temperature": (
-                "temperature",
-                climate_temperature_unit(hass, attributes, use_unit_attribute=True),
-            ),
+            "current_temperature": ("temperature", None),
             "current_humidity": ("humidity", "%"),
             "humidity": ("humidity", "%"),
             "fan_min_on_time": ("duration", "min"),
@@ -673,8 +664,10 @@ def _attribute_metadata(
         kind, unit = known[binding.attribute]
         if config.kind != kind:
             raise ValueError("source_attribute_semantic_mismatch")
-        if kind == "temperature" and config.semantic != "control_temperature":
-            raise ValueError("temperature_semantic_mismatch")
+        if kind == "temperature":
+            if config.semantic != "control_temperature":
+                raise ValueError("temperature_semantic_mismatch")
+            unit = climate_temperature_unit(hass, attributes, use_unit_attribute=True)
         if kind == "duration":
             _validate_duration_semantic(config, entry, binding)
         return _assert_unit(binding, unit)
@@ -794,7 +787,9 @@ def _validate_unit(config: DatapointConfig, unit: str | None) -> None:
 
 def validate_datapoint(hass: HomeAssistant, config: DatapointConfig) -> None:
     """Validate a new mapping against native public registry and state metadata."""
-    if reason := _identity_error(hass, config) or _observation_role_error(hass, config):
+    if reason := _source_identity_error(
+        hass, config.sources
+    ) or _observation_role_error(hass, config):
         raise ValueError(reason)
     for binding in config.sources:
         entry = _registry_entry(hass, binding.entity)
@@ -810,7 +805,7 @@ def validate_datapoint(hass: HomeAssistant, config: DatapointConfig) -> None:
             state is None or binding.timestamp_attribute not in state.attributes
         ):
             raise ValueError("source_timestamp_missing")
-        unit = _source_metadata(hass, config, binding, entry, state)
+        unit, _ = _source_metadata(hass, config, binding, entry, state)
         _validate_unit(config, unit)
         if state is not None and state.state not in _EMPTY:
             raw = (
@@ -878,15 +873,17 @@ def _membership(raw: Any) -> tuple[str, ...]:
     return tuple(sorted(members))
 
 
-def _finite_number(raw: Any, reason: str) -> float:
+def _finite_number(
+    raw: Any, reason: str, *, error_type: type[Exception] = ValueError
+) -> float:
     if isinstance(raw, bool):
-        raise ValueError(reason)  # noqa: TRY004 -- Public validation contract.
+        raise error_type(reason)
     try:
         number = float(raw)
     except (TypeError, ValueError, OverflowError) as err:
-        raise ValueError(reason) from err
+        raise error_type(reason) from err
     if not isfinite(number):
-        raise ValueError(reason)
+        raise error_type(reason)
     return number
 
 
@@ -928,7 +925,7 @@ class DatapointManager:
 
     def signal(self, datapoint_id: str) -> str:
         """Return the entry-scoped projection update signal."""
-        return f"{DOMAIN}_{self.entry_id}_datapoint_{datapoint_id}"
+        return f"{DOMAIN}_{self.unique_id(datapoint_id)}"
 
     def unique_id(self, datapoint_id: str) -> str:
         """Return the stable entry-scoped entity identity."""
@@ -975,18 +972,20 @@ class DatapointManager:
         for unsubscribe in self._state_unsub:
             unsubscribe()
         self._state_unsub.clear()
-        entries = [
-            entry
+        entries = {
+            reference: entry
             for reference in self._references
             if (entry := _registry_entry(self.hass, reference)) is not None
-        ]
-        self._entities = {entry.entity_id for entry in entries}
+        }
+        self._entities = {entry.entity_id for entry in entries.values()}
         self._reported = {
             entity_id: timestamp
             for entity_id, timestamp in self._reported.items()
             if entity_id in self._entities
         }
-        self._devices = {entry.device_id for entry in entries if entry.device_id}
+        self._devices = {
+            entry.device_id for entry in entries.values() if entry.device_id
+        }
         if self._entities:
             self._state_unsub.append(
                 async_track_state_change_event(
@@ -994,11 +993,11 @@ class DatapointManager:
                 )
             )
         freshness_entities = {
-            resolved
+            entry.entity_id
             for config in self.configs
             for binding in config.sources
             if _source_max_age(config, binding)
-            if (resolved := self.resolve_entity_id(binding.entity))
+            if (entry := entries.get(binding.entity)) is not None
         }
         if freshness_entities:
             self._state_unsub.append(
@@ -1051,11 +1050,7 @@ class DatapointManager:
         configs = {self.unique_id(item.datapoint_id): item for item in self.configs}
         for entity in er.async_entries_for_config_entry(registry, self.entry_id):
             config = configs.get(entity.unique_id)
-            if (
-                config is None
-                or entity.platform != DOMAIN
-                or entity.config_entry_id != self.entry_id
-            ):
+            if config is None or entity.platform != DOMAIN:
                 continue
             source = _registry_entry(self.hass, config.sources[0].entity)
             device_id = source.device_id if source else None
@@ -1086,7 +1081,9 @@ class DatapointManager:
     def _evaluate(
         self, config: DatapointConfig, now: datetime
     ) -> tuple[DatapointSnapshot, list[float]]:
-        group_error = _identity_error(self.hass, config) or _observation_role_error(
+        group_error = _source_identity_error(
+            self.hass, config.sources
+        ) or _observation_role_error(
             self.hass, config
         )
         statuses: list[SourceStatus] = []
@@ -1155,7 +1152,9 @@ class DatapointManager:
             raise ValueError("missing")
         if state.state in _EMPTY:
             raise ValueError(state.state)
-        unit = _source_metadata(self.hass, config, binding, entry, state)
+        unit, representation = _source_metadata(
+            self.hass, config, binding, entry, state
+        )
         _validate_unit(config, unit)
         raw = state.state
         if binding.attribute is not None:
@@ -1169,11 +1168,6 @@ class DatapointManager:
             )
         value = _value(config, raw, unit)
         reported = self._reported.get(entry.entity_id, state.last_reported)
-        representation = (
-            _profile_representation(self.hass, entry, binding)
-            if config.kind == "profile"
-            else None
-        )
         context = None
         freshness: datetime | None = observed or reported
         if config.kind == "configured_membership":

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, fields
 from enum import StrEnum
 from math import isclose, isfinite
@@ -94,44 +94,40 @@ class MappingConfig:
             name=str(value["name"]),
             homekit_entity=str(value["homekit_entity"]),
             ecobee_entity=str(value["ecobee_entity"]),
-            homekit_preset_entity=_optional_text(value.get("homekit_preset_entity")),
-            homekit_clear_hold_entity=_optional_text(
-                value.get("homekit_clear_hold_entity")
-            ),
-            ecobee_aqi_entity=_optional_text(value.get("ecobee_aqi_entity")),
-            ecobee_co2_entity=_optional_text(value.get("ecobee_co2_entity")),
-            ecobee_voc_entity=_optional_text(value.get("ecobee_voc_entity")),
-            homekit_temperature_entity=_optional_text(
-                value.get("homekit_temperature_entity")
-            ),
-            ecobee_notify_entity=_optional_text(value.get("ecobee_notify_entity")),
+            **{key: _optional_text(value.get(key)) for key in _OPTIONAL_MAPPING_KEYS},
         )
 
     def as_dict(self) -> dict[str, str]:
         """Serialize for config-entry storage."""
 
-        result = {
+        return {
             "mapping_id": self.mapping_id,
             "name": self.name,
             "homekit_entity": self.homekit_entity,
             "ecobee_entity": self.ecobee_entity,
-        }
-        result.update(
-            {
+            **{
                 key: value
-                for key, value in (
-                    ("homekit_preset_entity", self.homekit_preset_entity),
-                    ("homekit_clear_hold_entity", self.homekit_clear_hold_entity),
-                    ("ecobee_aqi_entity", self.ecobee_aqi_entity),
-                    ("ecobee_co2_entity", self.ecobee_co2_entity),
-                    ("ecobee_voc_entity", self.ecobee_voc_entity),
-                    ("homekit_temperature_entity", self.homekit_temperature_entity),
-                    ("ecobee_notify_entity", self.ecobee_notify_entity),
-                )
-                if value
-            }
-        )
-        return result
+                for key in _OPTIONAL_MAPPING_KEYS
+                if (value := getattr(self, key))
+            },
+        }
+
+
+_OPTIONAL_MAPPING_KEYS = tuple(
+    item.name for item in fields(MappingConfig) if item.default is None
+)
+
+
+def mapping_sensor_suffixes(mapping: MappingConfig) -> Iterator[str]:
+    """Yield the sensor identities a mapping declares in platform setup order."""
+    yield SUFFIX_EQUIPMENT_STAGE
+    for reference, suffix in (
+        (mapping.ecobee_aqi_entity, SUFFIX_AIR_QUALITY_INDEX),
+        (mapping.ecobee_co2_entity, SUFFIX_CO2),
+        (mapping.ecobee_voc_entity, SUFFIX_VOC),
+    ):
+        if reference:
+            yield suffix
 
 
 def mapping_unique_ids(mapping: MappingConfig) -> set[tuple[str, str]]:
@@ -143,15 +139,15 @@ def mapping_unique_ids(mapping: MappingConfig) -> set[tuple[str, str]]:
     optional = (
         (mapping.homekit_clear_hold_entity, "button", SUFFIX_RESUME_PROGRAM),
         (mapping.ecobee_notify_entity, "notify", SUFFIX_NOTIFICATION),
-        (mapping.ecobee_aqi_entity, "sensor", SUFFIX_AIR_QUALITY_INDEX),
-        (mapping.ecobee_co2_entity, "sensor", SUFFIX_CO2),
-        (mapping.ecobee_voc_entity, "sensor", SUFFIX_VOC),
     )
     return {
         ("climate", mapping.mapping_id),
         ("number", f"{mapping.mapping_id}_{SUFFIX_MINIMUM_FAN_RUNTIME}"),
-        ("sensor", f"{mapping.mapping_id}_{SUFFIX_EQUIPMENT_STAGE}"),
         ("binary_sensor", f"{mapping.mapping_id}_{SUFFIX_SOURCE_DEGRADED}"),
+        *(
+            ("sensor", f"{mapping.mapping_id}_{suffix}")
+            for suffix in mapping_sensor_suffixes(mapping)
+        ),
         *(
             (domain, f"{mapping.mapping_id}_{suffix}")
             for reference, domain, suffix in optional
@@ -210,7 +206,6 @@ class CommandSummary:
 class NormalizedSnapshot:
     """Single immutable projection input for one thermostat mapping."""
 
-    mapping_id: str
     available: bool
     homekit_writable: bool
     homekit_preset_writable: bool
@@ -294,8 +289,14 @@ STANDARD_FIELDS: tuple[tuple[str, str, str], ...] = (
     ("fan_mode", "fan_mode", "text"),
 )
 
-READ_POLICY_OPTIONS = ("homekit_first", "ecobee_first", "homekit_only", "ecobee_only")
-READ_POLICIES = frozenset(READ_POLICY_OPTIONS)
+_READ_POLICY_ORDERS = {
+    "homekit_first": ("homekit", "ecobee"),
+    "ecobee_first": ("ecobee", "homekit"),
+    "homekit_only": ("homekit",),
+    "ecobee_only": ("ecobee",),
+}
+READ_POLICY_OPTIONS = tuple(_READ_POLICY_ORDERS)
+READ_POLICIES = frozenset(_READ_POLICY_ORDERS)
 READ_POLICY_FIELDS = (
     "hvac_mode",
     "current_temperature",
@@ -416,7 +417,6 @@ def _coherent_target_temperature_range(
 
 
 def build_snapshot(
-    mapping_id: str,
     homekit: RawSource,
     ecobee: RawSource,
     homekit_preset: RawSource | None = None,
@@ -453,16 +453,11 @@ def build_snapshot(
             else "physical_identity_unproven"
         )
 
-    hvac_mode, owner = _select_state(
-        homekit, ecobee, policies.get("hvac_mode", "homekit_first")
-    )
-    values["hvac_mode"] = hvac_mode
+    hvac_policy = policies.get("hvac_mode", "homekit_first")
+    hvac_mode, owner = _select_state(homekit, ecobee, hvac_policy)
     if owner:
         provenance["hvac_mode"] = owner
-        if (
-            owner == "ecobee"
-            and policies.get("hvac_mode", "homekit_first") == "homekit_first"
-        ):
+        if owner == "ecobee" and hvac_policy == "homekit_first":
             degradation.add("homekit_read_fallback")
     else:
         degradation.add("hvac_mode_unavailable")
@@ -567,9 +562,16 @@ def build_snapshot(
         homekit, ecobee, action, reported_stage, provenance, degradation
     )
     action_source = homekit if provenance.get("hvac_action") == "homekit" else ecobee
+    preset_mode = (
+        _bounded_text(homekit_preset.state)
+        if homekit_preset is not None and homekit_preset.usable
+        else None
+    )
+    minimum_fan_runtime = _usable_source_attribute(
+        ecobee, "fan_min_on_time", "fan_runtime", source_name="ecobee"
+    )
 
     return NormalizedSnapshot(
-        mapping_id=mapping_id,
         available=available,
         homekit_writable=homekit.usable,
         homekit_preset_writable=homekit_preset_writable,
@@ -597,7 +599,7 @@ def build_snapshot(
         ecobee_min_temp=ecobee_min_temp,
         ecobee_max_temp=ecobee_max_temp,
         ecobee_temperature_unit=ecobee_temperature_unit,
-        preset_mode=_optional_source_state(homekit_preset),
+        preset_mode=preset_mode,
         preset_modes=(
             _bounded_strings(homekit_preset.attributes.get("options"))
             if homekit_preset and homekit_preset_writable
@@ -621,13 +623,7 @@ def build_snapshot(
         active_sensors=_bounded_strings(ecobee.attributes.get("active_sensors"))
         if ecobee.usable
         else (),
-        minimum_fan_runtime=_bounded_integer(
-            ecobee.attributes.get("fan_min_on_time"),
-            MIN_FAN_RUNTIME_MINUTES,
-            MAX_FAN_RUNTIME_MINUTES,
-        )
-        if ecobee.usable
-        else None,
+        minimum_fan_runtime=minimum_fan_runtime,
         air_quality_index=_optional_source_number(air_quality_index),
         co2=_optional_source_number(co2),
         voc=_optional_source_number(voc),
@@ -635,7 +631,7 @@ def build_snapshot(
         source_ages=source_ages,
         provenance=MappingProxyType(provenance),
         confirmation_values=MappingProxyType(
-            _confirmation_values(homekit, ecobee, homekit_preset)
+            _confirmation_values(homekit, ecobee, preset_mode, minimum_fan_runtime)
         ),
         degradation=tuple(sorted(degradation)),
         command=command or CommandSummary(),
@@ -648,21 +644,27 @@ def homekit_temperature_agrees(
 ) -> bool | None:
     """Compare normalized local temperatures, or return no usable comparison."""
 
-    precise_value = _optional_source_temperature(homekit_temperature, homekit)
+    return _homekit_temperature_comparison(homekit_temperature, homekit)[1]
+
+
+def _homekit_temperature_comparison(
+    source: RawSource | None, homekit: RawSource
+) -> tuple[float | None, bool | None]:
+    if source is None or not source.usable:
+        return None, None
+    # The manager converts the state to the climate's unit. The sensor's
+    # attributes may still describe its original unit.
+    unit = homekit.attributes.get("unit_of_measurement")
+    precise_value = finite_temperature(source.state, unit, allow_text=True)
     homekit_value = _usable_source_attribute(
         homekit, "current_temperature", "temperature"
     )
-    homekit_unit = (
-        _normalize_field(
-            homekit.attributes.get("unit_of_measurement"), "temperature_unit"
-        )
-        if homekit.usable
-        else None
-    )
-    rounding_envelope = ROUNDING_ENVELOPE.get(homekit_unit or "")
+    rounding_envelope = ROUNDING_ENVELOPE.get(unit) if isinstance(unit, str) else None
     if precise_value is None or homekit_value is None or rounding_envelope is None:
-        return None
-    return isclose(precise_value, homekit_value, rel_tol=0.0, abs_tol=rounding_envelope)
+        return precise_value, None
+    return precise_value, isclose(
+        precise_value, homekit_value, rel_tol=0.0, abs_tol=rounding_envelope
+    )
 
 
 def _select_current_temperature(
@@ -686,8 +688,9 @@ def _select_current_temperature(
             return None, None, {"current_temperature_unavailable"}
     elif policy not in READ_POLICIES:
         return None, None, {"current_temperature_unavailable"}
-    precise_value = _optional_source_temperature(homekit_temperature, homekit)
-    agrees = homekit_temperature_agrees(homekit_temperature, homekit)
+    precise_value, agrees = _homekit_temperature_comparison(
+        homekit_temperature, homekit
+    )
     if recovery_pending:
         degradation.add("homekit_temperature_recovery_pending")
     if precise_value is not None:
@@ -735,9 +738,6 @@ def command_matches(snapshot: NormalizedSnapshot, expected: Mapping[str, Any]) -
         if wanted == "__not_off__":
             if actual in {None, "off"}:
                 return False
-        elif wanted == "__reported__":
-            if actual is None:
-                return False
         elif isinstance(wanted, int | float) and isinstance(actual, int | float):
             actual_number = finite_number(actual)
             wanted_number = finite_number(wanted)
@@ -764,7 +764,10 @@ def command_matches(snapshot: NormalizedSnapshot, expected: Mapping[str, Any]) -
 
 
 def _confirmation_values(
-    homekit: RawSource, ecobee: RawSource, homekit_preset: RawSource | None
+    homekit: RawSource,
+    ecobee: RawSource,
+    preset_mode: str | None,
+    minimum_fan_runtime: int | None,
 ) -> dict[str, Any]:
     """Normalize only fields used to observe a current command revision."""
 
@@ -773,31 +776,24 @@ def _confirmation_values(
         values.update(
             {
                 "hvac_mode": _hvac_mode(ecobee.state),
-                "target_temperature": _usable_source_attribute(
+                "target_temperature": _normalize_source_attribute(
                     ecobee, "temperature", "temperature", source_name="ecobee"
                 ),
-                "target_temperature_low": _usable_source_attribute(
+                "target_temperature_low": _normalize_source_attribute(
                     ecobee, "target_temp_low", "temperature", source_name="ecobee"
                 ),
-                "target_temperature_high": _usable_source_attribute(
+                "target_temperature_high": _normalize_source_attribute(
                     ecobee, "target_temp_high", "temperature", source_name="ecobee"
                 ),
                 "fan_mode": _bounded_text(ecobee.attributes.get("fan_mode")),
-                "minimum_fan_runtime": _bounded_integer(
-                    ecobee.attributes.get("fan_min_on_time"),
-                    MIN_FAN_RUNTIME_MINUTES,
-                    MAX_FAN_RUNTIME_MINUTES,
-                ),
+                "minimum_fan_runtime": minimum_fan_runtime,
             }
         )
     if homekit.usable:
-        target_humidity = _normalize_field(
+        values["target_humidity"] = _normalize_field(
             homekit.attributes.get("humidity"), "humidity"
         )
-        if target_humidity is not None:
-            values["target_humidity"] = target_humidity
-    if homekit_preset is not None and homekit_preset.usable:
-        values["preset_mode"] = _bounded_text(homekit_preset.state)
+    values["preset_mode"] = preset_mode
     return {key: value for key, value in values.items() if value is not None}
 
 
@@ -851,12 +847,17 @@ def _temperature_metadata(
         degradation.add("homekit_target_temperature_step_invalid")
     elif step is not None:
         provenance["target_temperature_step"] = "homekit"
-    elif fusion_proven:
-        ecobee_step = _source_metadata_attribute(
-            ecobee, "target_temp_step", "positive_number"
+    elif (
+        fusion_proven
+        and ecobee.health in {SourceHealth.HEALTHY, SourceHealth.STALE}
+        and ecobee.state is not None
+        and ecobee.state not in UNAVAILABLE_STATES
+    ):
+        ecobee_step = _normalize_field(
+            ecobee.attributes.get("target_temp_step"), "positive_number"
         )
-        ecobee_unit = _source_metadata_attribute(
-            ecobee, "unit_of_measurement", "temperature_unit"
+        ecobee_unit = _normalize_field(
+            ecobee.attributes.get("unit_of_measurement"), "temperature_unit"
         )
         if (
             ecobee_step is not None
@@ -926,30 +927,12 @@ def _humidity_metadata(
     return supported_features, values, provenance, set()
 
 
-def _source_metadata_attribute(source: RawSource, key: str, value_type: str) -> Any:
-    """Read stable capability metadata without treating observation age as loss."""
-
-    return (
-        _normalize_source_attribute(source, key, value_type)
-        if source.health in {SourceHealth.HEALTHY, SourceHealth.STALE}
-        and source.state is not None
-        and source.state not in UNAVAILABLE_STATES
-        else None
-    )
-
-
 def _source_order(
     homekit: RawSource, ecobee: RawSource, policy: str
 ) -> tuple[tuple[str, RawSource], ...]:
     """A configured read policy never changes a command writer."""
     sources = {"homekit": homekit, "ecobee": ecobee}
-    orders = {
-        "homekit_first": ("homekit", "ecobee"),
-        "ecobee_first": ("ecobee", "homekit"),
-        "homekit_only": ("homekit",),
-        "ecobee_only": ("ecobee",),
-    }
-    return tuple((name, sources[name]) for name in orders.get(policy, ()))
+    return tuple((name, sources[name]) for name in _READ_POLICY_ORDERS.get(policy, ()))
 
 
 def _select_state(
@@ -1148,29 +1131,11 @@ def _bounded_strings(value: Any) -> tuple[str, ...]:
     return tuple(result)
 
 
-def _optional_source_state(source: RawSource | None) -> str | None:
-    return _bounded_text(source.state) if source and source.usable else None
-
-
 def _optional_source_number(source: RawSource | None) -> float | None:
     if source is None or not source.usable:
         return None
     value = finite_number(source.state, allow_text=True)
     return value if value is not None and value >= 0 else None
-
-
-def _optional_source_temperature(
-    source: RawSource | None, homekit: RawSource
-) -> float | None:
-    if source is None or not source.usable:
-        return None
-    # The manager has converted this state into the climate's unit. Its source
-    # attributes may still describe the sensor's original unit.
-    return finite_temperature(
-        source.state,
-        homekit.attributes.get("unit_of_measurement"),
-        allow_text=True,
-    )
 
 
 def _source_diagnostics(

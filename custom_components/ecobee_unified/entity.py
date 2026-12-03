@@ -16,20 +16,22 @@ class EcobeeUnifiedEntity(Entity):
 
     _attr_has_entity_name = True
     _attr_should_poll = False
+    _unique_id_suffix: str | None = None
 
     def __init__(
         self,
         manager: MappingManager,
         mapping: MappingConfig,
-        suffix: str | None,
-        translation_key: str,
+        suffix: str | None = None,
     ) -> None:
         self._manager = manager
         self._mapping = mapping
+        suffix = self._unique_id_suffix if suffix is None else suffix
         self._attr_unique_id = (
             mapping.mapping_id if suffix is None else f"{mapping.mapping_id}_{suffix}"
         )
-        self._attr_translation_key = translation_key
+        if suffix is not None:
+            self._attr_translation_key = suffix
         source_entity_id = manager.resolve_entity_id(mapping.homekit_entity)
         self.device_entry = (
             async_entity_id_to_device(manager.hass, source_entity_id)

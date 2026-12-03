@@ -111,29 +111,6 @@ class CommandRunner(SourceReader):
                 "homekit_command_failed",
             )
 
-    async def async_vendor_command(
-        self,
-        mapping_id: str,
-        service: str,
-        service_data: Mapping[str, Any],
-        expected: Mapping[str, Any],
-        context: Context | None,
-    ) -> None:
-        """Call exactly one explicit Ecobee action with no fallback."""
-
-        async with self._command_slot(mapping_id):
-            entity_id = self._vendor_writer_entity(mapping_id, service)
-            await self._async_tracked_call(
-                mapping_id,
-                service,
-                "ecobee",
-                service,
-                {**service_data, "entity_id": entity_id},
-                expected,
-                context,
-                "ecobee_command_failed",
-            )
-
     async def async_vendor_action(
         self,
         mapping_id: str,
@@ -164,14 +141,8 @@ class CommandRunner(SourceReader):
 
         async with self._command_slot(mapping_id):
             mapping = self._mapping_by_id[mapping_id]
-            button_id = (
-                self.resolve_entity_id(mapping.homekit_clear_hold_entity)
-                if mapping.homekit_clear_hold_entity
-                else None
-            )
-            if button_id is None or not self._homekit_action_available(
-                mapping, "clear_hold"
-            ):
+            button_id = self._homekit_action_writer(mapping, "clear_hold")
+            if button_id is None:
                 raise_validation("homekit_writer_unavailable")
             await self._async_tracked_call(
                 mapping_id,
@@ -193,16 +164,11 @@ class CommandRunner(SourceReader):
             mapping = self._mapping_by_id[mapping_id]
             snapshot = self.snapshot(mapping_id)
             entity_id = (
-                self.resolve_entity_id(mapping.homekit_preset_entity)
-                if mapping.homekit_preset_entity
+                self._homekit_action_writer(mapping, "preset")
+                if snapshot.homekit_preset_writable
                 else None
             )
-            if (
-                not snapshot.homekit_preset_writable
-                or entity_id is None
-                or not self._homekit_action_available(mapping, "preset")
-                or preset_mode not in snapshot.preset_modes
-            ):
+            if entity_id is None or preset_mode not in snapshot.preset_modes:
                 raise_validation("unsupported_preset_mode")
             await self._async_tracked_call(
                 mapping_id,
@@ -229,13 +195,19 @@ class CommandRunner(SourceReader):
         ):
             raise_validation("invalid_fan_runtime")
         aligned_minutes = int(numeric_minutes)
-        await self.async_vendor_command(
-            mapping_id,
-            "set_fan_min_on_time",
-            {"fan_min_on_time": aligned_minutes},
-            {"minimum_fan_runtime": aligned_minutes},
-            context,
-        )
+        service = "set_fan_min_on_time"
+        async with self._command_slot(mapping_id):
+            entity_id = self._vendor_writer_entity(mapping_id, service)
+            await self._async_tracked_call(
+                mapping_id,
+                service,
+                "ecobee",
+                service,
+                {"fan_min_on_time": aligned_minutes, "entity_id": entity_id},
+                {"minimum_fan_runtime": aligned_minutes},
+                context,
+                "ecobee_command_failed",
+            )
 
     async def async_send_notification(
         self, mapping_id: str, message: str, context: Context | None
@@ -277,7 +249,7 @@ class CommandRunner(SourceReader):
         operation: str,
         domain: str,
         service: str,
-        service_data: Mapping[str, Any],
+        service_data: dict[str, Any],
         expected: Mapping[str, Any] | None,
         context: Context | None,
         error_key: str,
@@ -295,7 +267,7 @@ class CommandRunner(SourceReader):
             await self.hass.services.async_call(
                 domain,
                 service,
-                dict(service_data),
+                service_data,
                 blocking=True,
                 context=context,
             )

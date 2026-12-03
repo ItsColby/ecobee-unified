@@ -12,7 +12,6 @@ from typing import Any
 import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.recorder import (
-    Recorder,
     get_instance,
     history,
     statistics,
@@ -84,7 +83,7 @@ class Sources:
 
 
 @pytest.fixture
-async def sources(hass: HomeAssistant, recorder_mock: Recorder) -> Sources:
+async def sources(hass: HomeAssistant) -> Sources:
     """Create two proven thermostat surfaces plus a same-device battery mirror."""
     hass.config.units = METRIC_SYSTEM
     assert await async_setup_component(hass, "sensor", {})
@@ -180,7 +179,7 @@ async def sources(hass: HomeAssistant, recorder_mock: Recorder) -> Sources:
 
 @pytest.fixture
 async def physical_temperature_sources(
-    hass: HomeAssistant, recorder_mock: Recorder
+    hass: HomeAssistant,
 ) -> tuple[er.RegistryEntry, er.RegistryEntry]:
     """Keep native room-probe meaning separate from thermostat control readings."""
     hass.config.units = METRIC_SYSTEM

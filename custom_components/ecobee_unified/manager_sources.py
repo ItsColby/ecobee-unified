@@ -39,6 +39,7 @@ from .models import (
 from .source_contracts import (
     AIR_QUALITY_SENSOR_CONTRACTS,
     PhysicalIdentityStatus,
+    climate_temperature_unit,
     homekit_action_contract_valid,
     physical_identity_status,
     sensor_contract_valid,
@@ -105,14 +106,7 @@ class SourceReader:
             now=now,
             report_times=report_times,
         )
-        # Core serializes the unit its values were converted to; a global unit
-        # change leaves cached values in that unit until the source next reports.
-        serialized_unit = source.attributes.get("temperature_unit")
-        unit = (
-            serialized_unit
-            if serialized_unit in {u.value for u in UnitOfTemperature}
-            else self.hass.config.units.temperature_unit
-        )
+        unit = climate_temperature_unit(self.hass, source.attributes)
         return RawSource(
             source.state,
             {**source.attributes, ATTR_UNIT_OF_MEASUREMENT: unit},

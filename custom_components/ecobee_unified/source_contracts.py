@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.const import (
@@ -47,6 +48,31 @@ AIR_QUALITY_SENSOR_CONTRACTS = {
 }
 HOMEKIT_PRESET_OPTIONS = frozenset({"home", "sleep", "away"})
 HOMEKIT_CLEAR_HOLD_TRANSLATION_KEYS = frozenset({None, "clear_hold"})
+
+
+def climate_temperature_unit(
+    hass: HomeAssistant,
+    attributes: Mapping[str, Any],
+    *,
+    use_unit_attribute: bool = False,
+) -> Any:
+    """Return the unit of a climate state's temperature attributes.
+
+    Core serializes the unit its values were converted to as `temperature_unit`;
+    a unit-system change leaves cached states in the old unit, so that attribute
+    outranks `unit_of_measurement` (when requested) and the global unit.
+    """
+
+    serialized = attributes.get("temperature_unit")
+    if isinstance(serialized, str) and serialized in {
+        unit.value for unit in UnitOfTemperature
+    }:
+        return serialized
+    if use_unit_attribute:
+        return attributes.get(
+            ATTR_UNIT_OF_MEASUREMENT, hass.config.units.temperature_unit
+        )
+    return hass.config.units.temperature_unit
 
 
 def physical_identity_status(

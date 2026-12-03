@@ -31,7 +31,7 @@ from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import DOMAIN
 from .models import ABSOLUTE_ZERO
-from .source_contracts import homekit_action_contract_valid
+from .source_contracts import climate_temperature_unit, homekit_action_contract_valid
 
 type DatapointKind = Literal[
     "temperature",
@@ -659,9 +659,7 @@ def _attribute_metadata(
         known = {
             "current_temperature": (
                 "temperature",
-                attributes.get(
-                    ATTR_UNIT_OF_MEASUREMENT, hass.config.units.temperature_unit
-                ),
+                climate_temperature_unit(hass, attributes, use_unit_attribute=True),
             ),
             "current_humidity": ("humidity", "%"),
             "humidity": ("humidity", "%"),

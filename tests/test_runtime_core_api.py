@@ -53,7 +53,6 @@ from custom_components.ecobee_unified.button import (
 )
 from custom_components.ecobee_unified.climate import EcobeeUnifiedClimate
 from custom_components.ecobee_unified.config_flow import (
-    EcobeeUnifiedConfigFlow,
     _mapping_from_input,
     _options_schema,
     _validate_no_duplicate_sources,
@@ -2909,7 +2908,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
             dict(calls[0].data),
         )
 
-    async def test_fan_runtime_number_validates_and_uses_one_ecobee_writer(self) -> None:
+    async def test_fan_runtime_number_validates_and_uses_one_ecobee_writer(
+        self,
+    ) -> None:
         calls = self._capture_service("ecobee", "set_fan_min_on_time")
         number = EcobeeMinimumFanRuntimeNumber(self.manager, self.mapping)
         for invalid in (False, -5, 2.5, 7.5, 65, float("nan")):

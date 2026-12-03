@@ -613,7 +613,11 @@ def _source_pair(
         physical_identity=f"thermostat_{zone}",
     )
     ecobee = register_source(
-        hass, "ecobee", f"ec_{zone}", device=True, physical_identity=f"thermostat_{zone}"
+        hass,
+        "ecobee",
+        f"ec_{zone}",
+        device=True,
+        physical_identity=f"thermostat_{zone}",
     )
     for entity in (homekit, ecobee):
         hass.states.async_set(entity.entity_id, "heat", _climate_attributes(20.0))

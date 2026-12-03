@@ -251,8 +251,10 @@ def _datapoint_with_range(
         field: _datapoint_bound(user_input.get(field))
         for field in ("minimum_value", "maximum_value")
     }
-    if previous is not None and previous.unit != config.unit and any(
-        getattr(previous, field) is not None for field in bounds
+    if (
+        previous is not None
+        and previous.unit != config.unit
+        and any(getattr(previous, field) is not None for field in bounds)
     ):
         if any(bounds[field] != getattr(previous, field) for field in bounds):
             raise probatio.Invalid("datapoint_range_unit_change")

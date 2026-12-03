@@ -12,10 +12,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util.unit_conversion import TemperatureConverter
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
-from pytest_homeassistant.common import (
-    MockConfigEntry,
-    async_fire_time_changed_exact,
-)
+from pytest_homeassistant.common import async_fire_time_changed_exact
 
 from custom_components.ecobee_unified.datapoint_entity import (
     UnifiedDatapointBinarySensor,
@@ -34,39 +31,8 @@ from custom_components.ecobee_unified.diagnostics import (
 from custom_components.ecobee_unified.manager import MappingManager
 from custom_components.ecobee_unified.runtime import EcobeeUnifiedRuntime
 
+from .runtime_fixture import datapoint_source as _source
 from .runtime_fixture import unified_entry
-
-
-def _source(
-    hass: HomeAssistant,
-    platform: str,
-    serial: str = "SENSORA",
-    *,
-    kind: str = "humidity",
-    unit: str | None = "%",
-    domain: str = "sensor",
-    device: dr.DeviceEntry | None = None,
-    unique_id: str | None = None,
-) -> er.RegistryEntry:
-    config = MockConfigEntry(domain=platform)
-    config.add_to_hass(hass)
-    if device is None:
-        device = dr.async_get(hass).async_get_or_create(
-            config_entry_id=config.entry_id,
-            identifiers={(platform, serial)},
-            serial_number=serial,
-            manufacturer="ecobee",
-            model="EBERS41" if platform == "homekit_controller" else "Remote sensor",
-        )
-    return er.async_get(hass).async_get_or_create(
-        domain,
-        platform,
-        unique_id or f"{serial}-{kind}",
-        config_entry=config,
-        device_id=device.id,
-        original_device_class=kind,
-        unit_of_measurement=unit,
-    )
 
 
 def _config(*sources: er.RegistryEntry, **changes: Any) -> DatapointConfig:
@@ -424,7 +390,6 @@ async def test_temperature_accepted_endpoints_survive_conversion_roundoff(
     assert snapshot.available and snapshot.selected_source == first.entity_id
     assert not snapshot.fallback_used
     assert snapshot.source_statuses[0].status == "available"
-    # Endpoint equivalence never clips or rounds the published converted value.
     assert snapshot.value == TemperatureConverter.convert(
         float(raw), native_unit, output_unit
     )
@@ -479,7 +444,6 @@ async def test_temperature_range_admission_disabled_fallback_and_default_off(
     unbounded = replace(
         config, datapoint_id="unbounded", minimum_value=None, maximum_value=None
     )
-    # A valid source outside user policy remains admissible, enabling fallback.
     for candidate in (config, strict, unbounded):
         validate_datapoint(hass, candidate)
     manager = DatapointManager(hass, "unified", (config, strict, unbounded))
@@ -528,31 +492,26 @@ async def test_temperature_one_sided_accepted_range(
     await manager.async_stop()
 
 
-@pytest.mark.parametrize("field", ["minimum_value", "maximum_value"])
-@pytest.mark.parametrize("value", [True, False, float("nan"), float("inf"), "bad", []])
-def test_temperature_range_rejects_invalid_bounds(field: str, value: Any) -> None:
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        *(
+            pytest.param({field: value}, id=f"{field}={value!r}")
+            for field in ("minimum_value", "maximum_value")
+            for value in (True, False, float("nan"), float("inf"), "bad", [])
+        ),
+        pytest.param({"minimum_value": 20, "maximum_value": 20}, id="equal"),
+        pytest.param({"minimum_value": 30, "maximum_value": 20}, id="reversed"),
+    ],
+)
+def test_temperature_range_rejects_invalid_bounds(bounds: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="invalid_accepted_range"):
         _config(
             kind="temperature",
             unit="°C",
             semantic="physical_temperature",
             sources=(SourceBinding("first"), SourceBinding("second")),
-            **{field: value},
-        )
-
-
-@pytest.mark.parametrize("minimum,maximum", [(20, 20), (30, 20)])
-def test_temperature_range_requires_increasing_bounds(
-    minimum: float, maximum: float
-) -> None:
-    with pytest.raises(ValueError, match="invalid_accepted_range"):
-        _config(
-            kind="temperature",
-            unit="°C",
-            semantic="physical_temperature",
-            sources=(SourceBinding("first"), SourceBinding("second")),
-            minimum_value=minimum,
-            maximum_value=maximum,
+            **bounds,
         )
 
 
@@ -770,6 +729,7 @@ async def test_source_cutoffs_keep_quiet_local_valid_while_cloud_expires(
     second = _source(hass, "ecobee")
     hass.states.async_set(first.entity_id, "40")
     hass.states.async_set(second.entity_id, "50")
+    default = _config(first, second, datapoint_id="default_cutoff")
     config = _config(
         max_age_seconds=30,
         sources=(
@@ -778,8 +738,9 @@ async def test_source_cutoffs_keep_quiet_local_valid_while_cloud_expires(
         ),
     )
     assert DatapointConfig.from_dict(config.as_dict()) == config
-    manager = DatapointManager(hass, "unified", (config,))
+    manager = DatapointManager(hass, "unified", (default, config))
     await manager.async_start()
+    before = manager.snapshot(default.datapoint_id)
     freezer.move_to(now + timedelta(seconds=31))
     async_fire_time_changed_exact(hass, now + timedelta(seconds=31))
     await hass.async_block_till_done()
@@ -787,6 +748,14 @@ async def test_source_cutoffs_keep_quiet_local_valid_while_cloud_expires(
     assert snapshot.value == 40
     assert snapshot.source_statuses[0].status == "available"
     assert snapshot.source_statuses[1].status == "stale"
+    quiet_time = now + timedelta(days=2)
+    freezer.move_to(quiet_time)
+    async_fire_time_changed_exact(hass, quiet_time)
+    await hass.async_block_till_done()
+    assert manager.snapshot(default.datapoint_id) == before
+    assert before.available
+    assert before.observed_at is None
+
     hass.states.async_set(first.entity_id, "unavailable")
     await hass.async_block_till_done()
     assert not manager.snapshot(config.datapoint_id).available
@@ -1455,6 +1424,21 @@ async def test_profile_member_unknown_metadata_time_is_explicit_not_ha_freshness
     await manager.async_stop()
 
 
+async def _datapoint_diagnostics(
+    hass: HomeAssistant, config: DatapointConfig
+) -> dict[str, Any]:
+    entry = unified_entry()
+    manager = DatapointManager(hass, entry.entry_id, (config,))
+    entry.runtime_data = EcobeeUnifiedRuntime(
+        MappingManager(hass, entry.entry_id, (), {}), manager
+    )
+    try:
+        await manager.async_start()
+        return await async_get_config_entry_diagnostics(hass, entry)
+    finally:
+        await manager.async_stop()
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
@@ -1487,18 +1471,9 @@ async def test_timestamp_failures_are_safe_in_diagnostics(
             SourceBinding(second.id, timestamp_attribute="interval_end"),
         ),
     )
-    entry = unified_entry()
-    manager = DatapointManager(hass, entry.entry_id, (config,))
-    entry.runtime_data = EcobeeUnifiedRuntime(
-        MappingManager(hass, entry.entry_id, (), {}), manager
-    )
-    try:
-        await manager.async_start()
-        diagnostics = await async_get_config_entry_diagnostics(hass, entry)
-        assert diagnostics["datapoints"][0]["source_statuses"] == [expected, "missing"]
-        assert raw not in repr(diagnostics)
-    finally:
-        await manager.async_stop()
+    diagnostics = await _datapoint_diagnostics(hass, config)
+    assert diagnostics["datapoints"][0]["source_statuses"] == [expected, "missing"]
+    assert raw not in repr(diagnostics)
 
 
 async def test_invalid_numeric_value_is_safe_in_diagnostics(
@@ -1509,19 +1484,9 @@ async def test_invalid_numeric_value_is_safe_in_diagnostics(
     assert isinstance(device, dr.DeviceEntry)
     second = _source(hass, "homekit_controller", device=device)
     hass.states.async_set(source.entity_id, "private.example-secret")
-    config = _config(source, second)
-    entry = unified_entry()
-    manager = DatapointManager(hass, entry.entry_id, (config,))
-    entry.runtime_data = EcobeeUnifiedRuntime(
-        MappingManager(hass, entry.entry_id, (), {}), manager
-    )
-    try:
-        await manager.async_start()
-        diagnostics = await async_get_config_entry_diagnostics(hass, entry)
-        assert diagnostics["datapoints"][0]["source_statuses"] == [
-            "invalid_number",
-            "missing",
-        ]
-        assert "private.example-secret" not in repr(diagnostics)
-    finally:
-        await manager.async_stop()
+    diagnostics = await _datapoint_diagnostics(hass, _config(source, second))
+    assert diagnostics["datapoints"][0]["source_statuses"] == [
+        "invalid_number",
+        "missing",
+    ]
+    assert "private.example-secret" not in repr(diagnostics)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -51,7 +52,7 @@ from custom_components.ecobee_unified.const import (
 from custom_components.ecobee_unified.issue_ids import mapping_issue_id
 from custom_components.ecobee_unified.models import MappingConfig
 
-from .runtime_fixture import unified_entry
+from .runtime_fixture import register_source, unified_entry
 
 SERVICES_YAML = (
     Path(__file__).parents[1] / "custom_components" / "ecobee_unified" / "services.yaml"
@@ -61,10 +62,8 @@ SERVICES_YAML = (
 async def test_config_flow_creates_two_explicit_mappings(
     hass: HomeAssistant,
 ) -> None:
-    hk_a = _register_source(hass, "homekit_controller", "hk_a", with_device=True)
-    ec_a = _register_source(hass, "ecobee", "ec_a", with_device=True)
-    hk_b = _register_source(hass, "homekit_controller", "hk_b", with_device=True)
-    ec_b = _register_source(hass, "ecobee", "ec_b", with_device=True)
+    hk_a, ec_a = _source_pair(hass, "a")
+    hk_b, ec_b = _source_pair(hass, "b")
 
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
@@ -72,7 +71,8 @@ async def test_config_flow_creates_two_explicit_mappings(
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "mapping"
 
-    wrong = _register_source(hass, "demo", "wrong")
+    wrong = register_source(hass, "demo", "wrong")
+    hass.states.async_set(wrong.entity_id, "heat", _climate_attributes(20.0))
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         {
@@ -122,10 +122,8 @@ async def test_load_links_entities_to_source_devices_and_unloads_cleanly(
 ) -> None:
     now = datetime(2026, 9, 1, tzinfo=UTC)
     freezer.move_to(now)
-    hk_a = _register_source(hass, "homekit_controller", "hk_a", with_device=True)
-    ec_a = _register_source(hass, "ecobee", "ec_a", with_device=True)
-    hk_b = _register_source(hass, "homekit_controller", "hk_b", with_device=True)
-    ec_b = _register_source(hass, "ecobee", "ec_b", with_device=True)
+    hk_a, ec_a = _source_pair(hass, "a")
+    hk_b, ec_b = _source_pair(hass, "b")
     entry = _entry(
         hass,
         (
@@ -200,10 +198,7 @@ async def test_load_links_entities_to_source_devices_and_unloads_cleanly(
 async def test_failed_platform_unload_keeps_the_manager_running(
     hass: HomeAssistant,
 ) -> None:
-    hk = _register_source(hass, "homekit_controller", "hk_a", with_device=True)
-    ec = _register_source(hass, "ecobee", "ec_a", with_device=True)
-    hass.states.async_set(hk.entity_id, "heat", _climate_attributes(20.0))
-    hass.states.async_set(ec.entity_id, "heat", _climate_attributes(20.0))
+    hk, ec = _source_pair(hass, "a")
     entry = _entry(hass, (_mapping("mapping_a", "Zone A", hk, ec),))
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -224,8 +219,7 @@ async def test_failed_platform_unload_keeps_the_manager_running(
 async def test_rename_loss_fallback_recovery_and_removal_repair(
     hass: HomeAssistant,
 ) -> None:
-    hk = _register_source(hass, "homekit_controller", "hk_a", with_device=True)
-    ec = _register_source(hass, "ecobee", "ec_a", with_device=True)
+    hk, ec = _source_pair(hass, "a")
     entry = _entry(hass, (_mapping("mapping_a", "Zone A", hk, ec),))
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -262,22 +256,13 @@ async def test_rename_loss_fallback_recovery_and_removal_repair(
 async def test_serialized_climate_withholds_conflicting_range_and_recovers(
     hass: HomeAssistant, selection: str
 ) -> None:
-    sources = {
-        zone: (
-            _register_source(
-                hass, "homekit_controller", f"hk_{zone}", with_device=True
-            ),
-            _register_source(hass, "ecobee", f"ec_{zone}", with_device=True),
-        )
-        for zone in ("a", "b")
-    }
+    sources = {zone: _source_pair(hass, zone) for zone in ("a", "b")}
     local_attributes = _climate_attributes(20.0) | {
         "target_temp_low": 24.0,
-        "target_temp_high": 26.0,
         "supported_features": 387,
     }
-    if selection == "partial_fallback":
-        local_attributes.pop("target_temp_high")
+    if selection == "explicit_split":
+        local_attributes["target_temp_high"] = 26.0
     cloud_attributes = _climate_attributes(20.5) | {
         "target_temp_low": 18.0,
         "target_temp_high": 27.0,
@@ -394,8 +379,7 @@ async def test_actions_exist_before_any_entry_loads(hass: HomeAssistant) -> None
 async def test_vendor_action_services_target_unified_climate_once(
     hass: HomeAssistant,
 ) -> None:
-    hk = _register_source(hass, "homekit_controller", "hk_a", with_device=True)
-    ec = _register_source(hass, "ecobee", "ec_a", with_device=True)
+    hk, ec = _source_pair(hass, "a")
     entry = _entry(hass, (_mapping("mapping_a", "Zone A", hk, ec),))
     calls = []
 
@@ -408,13 +392,6 @@ async def test_vendor_action_services_target_unified_climate_once(
     registry = er.async_get(hass)
     unified = registry.async_get_entity_id("climate", DOMAIN, "mapping_a")
     assert unified is not None
-    for service in (
-        "create_vacation",
-        "delete_vacation",
-        "set_occupancy_modes",
-        "set_sensors_used_in_climate",
-    ):
-        assert hass.services.has_service(DOMAIN, service)
 
     await hass.services.async_call(
         DOMAIN,
@@ -441,10 +418,7 @@ async def test_native_service_dispatch_keeps_mappings_independent(
     mappings = []
     writers = {}
     for zone in ("a", "b"):
-        hk = _register_source(
-            hass, "homekit_controller", f"hk_{zone}", with_device=True
-        )
-        ec = _register_source(hass, "ecobee", f"ec_{zone}", with_device=True)
+        hk, ec = _source_pair(hass, zone)
         hass.states.async_set(
             ec.entity_id, "heat", _climate_attributes(20.0) | {"fan_min_on_time": 15}
         )
@@ -550,13 +524,17 @@ async def test_native_setup_rejects_unsupported_schema_without_writes(
     minor = EcobeeUnifiedConfigFlow.MINOR_VERSION + (
         1 if schema == "future_minor" else -1
     )
+    homekit, ecobee = _source_pair(hass, "a")
+    mapping = _mapping("mapping_a", "Zone A", homekit, ecobee)
     entry = MockConfigEntry(
         domain=DOMAIN,
         version=version,
         minor_version=minor,
-        data={"future": "preserve"},
+        data={CONF_MAPPINGS: [mapping.as_dict()], "future": "preserve"},
         options={"policy": "preserve"},
     )
+    original_data = deepcopy(dict(entry.data))
+    original_options = deepcopy(dict(entry.options))
     entry.add_to_hass(hass)
     with patch(
         "custom_components.ecobee_unified.async_migrate_entry",
@@ -569,8 +547,8 @@ async def test_native_setup_rejects_unsupported_schema_without_writes(
     else:
         migrate.assert_awaited_once()
         assert entry.error_reason_translation_key == "unsupported_entry_version"
-    assert entry.data == {"future": "preserve"}
-    assert entry.options == {"policy": "preserve"}
+    assert entry.data == original_data
+    assert entry.options == original_options
     assert (entry.version, entry.minor_version) == (version, minor)
 
 
@@ -594,8 +572,7 @@ async def test_climate_publishes_native_temperatures_in_system_unit(
     """Sources report in the system unit; the native values publish unchanged."""
 
     hass.config.units = US_CUSTOMARY_SYSTEM
-    hk = _register_source(hass, "homekit_controller", "hk_a", with_device=True)
-    ec = _register_source(hass, "ecobee", "ec_a", with_device=True)
+    hk, ec = _source_pair(hass, "a")
     attributes = _climate_attributes(68.0) | {
         "temperature": 70.0,
         "target_temp_low": 64.0,
@@ -625,43 +602,22 @@ async def test_climate_publishes_native_temperatures_in_system_unit(
     assert state.attributes["max_temp"] == 95.0
 
 
-def _register_source(
-    hass: HomeAssistant,
-    platform: str,
-    unique_id: str,
-    *,
-    with_device: bool = False,
-) -> er.RegistryEntry:
-    source_entry = MockConfigEntry(domain=platform)
-    source_entry.add_to_hass(hass)
-    device_id: str | None = None
-    if with_device:
-        physical_identity = f"thermostat_{unique_id.rsplit('_', 1)[-1]}"
-        identifiers = {(platform, f"device_{unique_id}")}
-        serial_number = None
-        if platform == "homekit_controller":
-            serial_number = physical_identity
-        elif platform == "ecobee":
-            identifiers = {(platform, physical_identity)}
-        device_id = (
-            dr.async_get(hass)
-            .async_get_or_create(
-                config_entry_id=source_entry.entry_id,
-                identifiers=identifiers,
-                serial_number=serial_number,
-            )
-            .id
-        )
-    entity = er.async_get(hass).async_get_or_create(
-        "climate",
-        platform,
-        unique_id,
-        config_entry=source_entry,
-        device_id=device_id,
-        suggested_object_id=unique_id,
+def _source_pair(
+    hass: HomeAssistant, zone: str
+) -> tuple[er.RegistryEntry, er.RegistryEntry]:
+    homekit = register_source(
+        hass,
+        "homekit_controller",
+        f"hk_{zone}",
+        device=True,
+        physical_identity=f"thermostat_{zone}",
     )
-    hass.states.async_set(entity.entity_id, "heat", _climate_attributes(20.0))
-    return entity
+    ecobee = register_source(
+        hass, "ecobee", f"ec_{zone}", device=True, physical_identity=f"thermostat_{zone}"
+    )
+    for entity in (homekit, ecobee):
+        hass.states.async_set(entity.entity_id, "heat", _climate_attributes(20.0))
+    return homekit, ecobee
 
 
 def _climate_attributes(temperature: float) -> dict[str, object]:

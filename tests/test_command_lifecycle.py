@@ -75,6 +75,8 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
     async def test_recovery_waits_for_admission_dispatch_queue_and_confirmation(
         self,
     ) -> None:
+        issues = ir.async_get(self.hass)
+        issue_id = silent_temperature_issue_id("mapping_a")
         for kind in ("notification", "standard"):
             with self.subTest(kind=kind):
                 await self._enable_temperature_recovery()
@@ -106,7 +108,11 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                         release.set()
                         await asyncio.gather(active, queued)
                         if kind == "standard":
-                            reload.assert_not_awaited()
+                            await self.hass.async_block_till_done()
+                            reload.assert_not_called()
+                            self.assertIsNotNone(
+                                issues.async_get_issue(DOMAIN, issue_id)
+                            )
                             revision = self.manager._tracker.pending_revision(
                                 "mapping_a"
                             )
@@ -114,6 +120,7 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                             self.manager._handle_timeout("mapping_a", revision)
                         await self.hass.async_block_till_done()
                         reload.assert_awaited_once_with(self.homekit.config_entry_id)
+                        self.assertIsNone(issues.async_get_issue(DOMAIN, issue_id))
                         self.assertFalse(self.manager._temperature_reload_tasks)
                         self.assertFalse(self.manager._reloading_sources)
                     finally:
@@ -171,12 +178,16 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
 
     async def test_stop_cancels_deferred_recovery_before_dispatch(self) -> None:
         await self._enable_temperature_recovery()
+        issues = ir.async_get(self.hass)
+        issue_id = silent_temperature_issue_id("mapping_a")
         with patch.object(self.hass.config_entries, "async_reload") as reload:
             self.manager.refresh_mapping("mapping_a")
             self.assertTrue(self.manager._temperature_reload_tasks)
+            self.assertIsNotNone(issues.async_get_issue(DOMAIN, issue_id))
             await self.manager.async_stop()
             await self.hass.async_block_till_done()
             reload.assert_not_awaited()
+            self.assertIsNone(issues.async_get_issue(DOMAIN, issue_id))
             self.assertFalse(self.manager._temperature_reload_tasks)
             self.assertFalse(self.manager._reloading_sources)
 
@@ -984,21 +995,29 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
             return None
 
         self._register_writer("preset", writer)
-        self.hass.states.async_set(
-            self.homekit_preset.entity_id, "Away", {"options": ["Home", "Away"]}
-        )
-        await self.hass.async_block_till_done()
-        await self.manager.async_set_preset_mode("mapping_a", "Away", None)
-        state = self.hass.states.get(self.ecobee.entity_id)
-        self.hass.states.async_set(self.ecobee.entity_id, state.state, state.attributes)
-        await self.hass.async_block_till_done()
-        self.assertIs(
-            CommandStatus.PENDING, self.manager.snapshot("mapping_a").command.status
-        )
-        self.hass.states.async_set(
-            self.homekit_preset.entity_id, "Away", {"options": ["Home", "Away"]}
-        )
-        await self.hass.async_block_till_done()
-        self.assertIs(
-            CommandStatus.CONFIRMED, self.manager.snapshot("mapping_a").command.status
-        )
+        preset_attributes = {"options": ["Home", "Away"]}
+        for initial in ("Away", "Home"):
+            with self.subTest(initial=initial):
+                self.hass.states.async_set(
+                    self.homekit_preset.entity_id, initial, preset_attributes
+                )
+                await self.hass.async_block_till_done()
+                await self.manager.async_set_preset_mode("mapping_a", "Away", None)
+                cloud = self.hass.states.get(self.ecobee.entity_id)
+                assert cloud is not None
+                self.hass.states.async_set(
+                    cloud.entity_id, cloud.state, cloud.attributes
+                )
+                await self.hass.async_block_till_done()
+                self.assertIs(
+                    CommandStatus.PENDING,
+                    self.manager.snapshot("mapping_a").command.status,
+                )
+                self.hass.states.async_set(
+                    self.homekit_preset.entity_id, "Away", preset_attributes
+                )
+                await self.hass.async_block_till_done()
+                self.assertIs(
+                    CommandStatus.CONFIRMED,
+                    self.manager.snapshot("mapping_a").command.status,
+                )

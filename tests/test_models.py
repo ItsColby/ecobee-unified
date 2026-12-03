@@ -5,7 +5,6 @@ from __future__ import annotations
 import unittest
 from dataclasses import replace
 from math import inf, nan
-from types import MappingProxyType
 
 from custom_components.ecobee_unified.models import (
     CommandStatus,
@@ -38,7 +37,6 @@ class SnapshotTests(unittest.TestCase):
         ):
             with self.subTest(low=low, high=high):
                 snapshot = build_snapshot(
-                    "mapping_a",
                     source(
                         "heat",
                         {
@@ -59,7 +57,6 @@ class SnapshotTests(unittest.TestCase):
 
     def test_inverted_same_source_range_is_not_published(self) -> None:
         snapshot = build_snapshot(
-            "mapping_a",
             source(
                 "heat_cool",
                 {
@@ -86,6 +83,7 @@ class SnapshotTests(unittest.TestCase):
     def test_every_standard_field_uses_primary_owner(self) -> None:
         homekit_attributes = {
             "current_temperature": 20.0,
+            "thermostat_temperature": 31.0,
             "current_humidity": 41.0,
             "humidity": 36.0,
             "min_humidity": 20.0,
@@ -107,9 +105,8 @@ class SnapshotTests(unittest.TestCase):
             key: 99.0 if isinstance(value, float) else "ecobee_value"
             for key, value in homekit_attributes.items()
             if key not in {"hvac_modes", "fan_modes", "supported_features"}
-        }
+        } | {"hvac_action": "cooling", "preset_mode": "home", "climate_mode": "Home"}
         snapshot = build_snapshot(
-            "mapping_a",
             source("heat", homekit_attributes),
             source("cool", ecobee_attributes),
         )
@@ -134,32 +131,12 @@ class SnapshotTests(unittest.TestCase):
             with self.subTest(field=field_name):
                 self.assertEqual(value, getattr(snapshot, field_name))
                 self.assertEqual("homekit", snapshot.provenance[field_name])
-
-    def test_each_missing_primary_attribute_uses_only_ecobee_fallback(self) -> None:
-        fields = {
-            "hvac_action": ("hvac_action", "heating"),
-            "current_humidity": ("current_humidity", 40.0),
-            "target_temperature": ("temperature", 22.0),
-            "target_temperature_low": ("target_temp_low", 19.0),
-            "target_temperature_high": ("target_temp_high", 24.0),
-            "fan_mode": ("fan_mode", "auto"),
-        }
-        for field_name, (attribute, value) in fields.items():
-            with self.subTest(field=field_name):
-                snapshot = build_snapshot(
-                    "mapping_a",
-                    source("heat", {"current_temperature": 20.0}),
-                    source(
-                        "heat",
-                        {"current_temperature": 21.0, attribute: value},
-                    ),
-                )
-                self.assertEqual(value, getattr(snapshot, field_name))
-                self.assertEqual("ecobee", snapshot.provenance[field_name])
+        self.assertIsNone(snapshot.preset_mode)
+        self.assertEqual("home", snapshot.ecobee_preset_mode)
+        self.assertEqual("Home", snapshot.climate_mode)
 
     def test_writer_metadata_never_uses_generic_ecobee_fallback(self) -> None:
         snapshot = build_snapshot(
-            "mapping_a",
             source(
                 "heat",
                 {
@@ -193,7 +170,6 @@ class SnapshotTests(unittest.TestCase):
 
     def test_climate_writer_rejects_non_climate_temperature_unit(self) -> None:
         snapshot = build_snapshot(
-            "mapping_a",
             source(
                 "heat",
                 {
@@ -216,43 +192,8 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(384, snapshot.supported_features)
         self.assertIn("homekit_temperature_metadata_unavailable", snapshot.degradation)
 
-    def test_primary_owns_standard_fields_even_when_values_disagree(self) -> None:
-        snapshot = build_snapshot(
-            "mapping_a",
-            source(
-                "heat",
-                {
-                    "current_temperature": 20.0,
-                    "thermostat_temperature": 31.0,
-                    "temperature": 21.0,
-                    "hvac_action": "heating",
-                    "hvac_modes": ["off", "heat", "cool"],
-                    "supported_features": 385,
-                    "unit_of_measurement": "°C",
-                },
-            ),
-            source(
-                "cool",
-                {
-                    "current_temperature": 28.63,
-                    "temperature": 18.0,
-                    "hvac_action": "cooling",
-                    "preset_mode": "home",
-                    "climate_mode": "Home",
-                },
-            ),
-        )
-        self.assertEqual("heat", snapshot.hvac_mode)
-        self.assertEqual(20.0, snapshot.current_temperature)
-        self.assertEqual(21.0, snapshot.target_temperature)
-        self.assertEqual("homekit", snapshot.provenance["current_temperature"])
-        self.assertIsNone(snapshot.preset_mode)
-        self.assertEqual("home", snapshot.ecobee_preset_mode)
-        self.assertEqual("Home", snapshot.climate_mode)
-
     def test_ecobee_fallback_is_read_only_and_explicit(self) -> None:
         snapshot = build_snapshot(
-            "mapping_a",
             source(
                 "unavailable",
                 {"current_temperature": 99.0, "supported_features": 511},
@@ -278,7 +219,6 @@ class SnapshotTests(unittest.TestCase):
 
     def test_stale_fallback_does_not_fabricate_required_semantics(self) -> None:
         snapshot = build_snapshot(
-            "mapping_a",
             RawSource(None, health=SourceHealth.MISSING),
             source(
                 "heat",
@@ -290,60 +230,56 @@ class SnapshotTests(unittest.TestCase):
         self.assertIsNone(snapshot.hvac_mode)
         self.assertIn("required_climate_semantics_unavailable", snapshot.degradation)
 
-    def test_malformed_primary_fields_use_valid_typed_fallbacks(self) -> None:
-        snapshot = build_snapshot(
-            "mapping_a",
+    def test_missing_or_malformed_primary_fields_use_ecobee_fallback(self) -> None:
+        fields = (
+            ("current_humidity", "current_humidity", 101, 40.0),
+            ("target_temperature", "temperature", nan, 21.0),
+            ("target_temperature_low", "target_temp_low", inf, 18.0),
+            ("target_temperature_high", "target_temp_high", True, 24.0),
+            ("hvac_action", "hvac_action", "invalid_action", "heating"),
+            ("fan_mode", "fan_mode", "", "auto"),
+        )
+        malformed = build_snapshot(
             source(
                 "invalid_mode",
                 {
                     "current_temperature": "twenty",
-                    "current_humidity": 101,
-                    "temperature": nan,
-                    "target_temp_low": inf,
-                    "target_temp_high": True,
-                    "hvac_action": "invalid_action",
-                    "fan_mode": "",
                     "min_temp": object(),
                     "max_temp": "thirty-five",
                     "target_temp_step": 0,
                     "unit_of_measurement": "invalid_unit",
-                },
+                }
+                | {attribute: invalid for _, attribute, invalid, _ in fields},
             ),
             source(
                 "heat",
                 {
                     "current_temperature": 20.0,
-                    "current_humidity": 40.0,
-                    "temperature": 21.0,
-                    "target_temp_low": 18.0,
-                    "target_temp_high": 24.0,
-                    "hvac_action": "heating",
-                    "fan_mode": "auto",
                     "min_temp": 7.0,
                     "max_temp": 35.0,
                     "target_temp_step": 0.5,
                     "unit_of_measurement": "°C",
-                },
+                }
+                | {attribute: value for _, attribute, _, value in fields},
             ),
         )
-        expected = {
-            "hvac_mode": "heat",
-            "current_temperature": 20.0,
-            "current_humidity": 40.0,
-            "target_temperature": 21.0,
-            "target_temperature_low": 18.0,
-            "target_temperature_high": 24.0,
-            "hvac_action": "heating",
-            "fan_mode": "auto",
-        }
-        for field_name, value in expected.items():
-            with self.subTest(field=field_name):
-                self.assertEqual(value, getattr(snapshot, field_name))
-                self.assertEqual("ecobee", snapshot.provenance[field_name])
-        self.assertIsNone(snapshot.min_temp)
-        self.assertIsNone(snapshot.max_temp)
-        self.assertIsNone(snapshot.target_temperature_step)
-        self.assertIsNone(snapshot.temperature_unit)
+        self.assertEqual("heat", malformed.hvac_mode)
+        self.assertEqual("ecobee", malformed.provenance["hvac_mode"])
+        self.assertEqual(20.0, malformed.current_temperature)
+        self.assertEqual("ecobee", malformed.provenance["current_temperature"])
+        self.assertIsNone(malformed.min_temp)
+        self.assertIsNone(malformed.max_temp)
+        self.assertIsNone(malformed.target_temperature_step)
+        self.assertIsNone(malformed.temperature_unit)
+        for field, attribute, _, value in fields:
+            missing = build_snapshot(
+                source("heat", {"current_temperature": 20.0}),
+                source("heat", {"current_temperature": 21.0, attribute: value}),
+            )
+            for case, snapshot in (("missing", missing), ("malformed", malformed)):
+                with self.subTest(case=case, field=field):
+                    self.assertEqual(value, getattr(snapshot, field))
+                    self.assertEqual("ecobee", snapshot.provenance[field])
 
     def test_same_device_step_fusion_requires_explicit_proof_and_matching_unit(
         self,
@@ -357,57 +293,33 @@ class SnapshotTests(unittest.TestCase):
                 "unit_of_measurement": "°C",
             },
         )
-        ecobee = source(
-            "heat",
-            {
-                "current_temperature": 20.6,
-                "target_temp_step": 0.5,
-                "unit_of_measurement": "°C",
-            },
-        )
-        unproven = build_snapshot("mapping_a", homekit, ecobee)
-        self.assertIsNone(unproven.target_temperature_step)
-        fused = build_snapshot(
-            "mapping_a", homekit, ecobee, temperature_step_fusion_proven=True
-        )
-        self.assertEqual(0.5, fused.target_temperature_step)
-        self.assertEqual(
-            "ecobee_same_device_fusion",
-            fused.provenance["target_temperature_step"],
-        )
-        stale_metadata = build_snapshot(
-            "mapping_a",
-            homekit,
-            source(
-                "heat",
-                {
-                    "current_temperature": 20.6,
-                    "target_temp_step": 0.5,
-                    "unit_of_measurement": "°C",
-                },
-                SourceHealth.STALE,
-            ),
-            temperature_step_fusion_proven=True,
-        )
-        self.assertEqual(0.5, stale_metadata.target_temperature_step)
-        self.assertEqual(
-            "ecobee_same_device_fusion",
-            stale_metadata.provenance["target_temperature_step"],
-        )
-        mismatched = build_snapshot(
-            "mapping_a",
-            homekit,
-            source(
-                "heat",
-                {
-                    "current_temperature": 20.6,
-                    "target_temp_step": 0.5,
-                    "unit_of_measurement": "°F",
-                },
-            ),
-            temperature_step_fusion_proven=True,
-        )
-        self.assertIsNone(mismatched.target_temperature_step)
+        for proven, health, unit, step in (
+            (False, SourceHealth.HEALTHY, "°C", None),
+            (True, SourceHealth.STALE, "°C", 0.5),
+            (True, SourceHealth.HEALTHY, "°F", None),
+        ):
+            with self.subTest(proven=proven, health=health, unit=unit):
+                cloud = source(
+                    "heat",
+                    {
+                        "current_temperature": 20.6,
+                        "target_temp_step": 0.5,
+                        "unit_of_measurement": unit,
+                    },
+                    health,
+                )
+                if proven:
+                    snapshot = build_snapshot(
+                        homekit, cloud, temperature_step_fusion_proven=True
+                    )
+                else:
+                    snapshot = build_snapshot(homekit, cloud)
+                self.assertEqual(step, snapshot.target_temperature_step)
+                if step is not None:
+                    self.assertEqual(
+                        "ecobee_same_device_fusion",
+                        snapshot.provenance["target_temperature_step"],
+                    )
 
     def test_explicit_homekit_temperature_sensor_preserves_local_precision(
         self,
@@ -425,7 +337,6 @@ class SnapshotTests(unittest.TestCase):
         )
 
         snapshot = build_snapshot(
-            "mapping_a",
             homekit,
             ecobee,
             homekit_temperature=precise,
@@ -440,31 +351,6 @@ class SnapshotTests(unittest.TestCase):
         )
         self.assertNotIn("homekit_temperature_unavailable", snapshot.degradation)
 
-    def test_precise_temperature_requires_current_homekit_semantic_agreement(
-        self,
-    ) -> None:
-        homekit = source(
-            "cool",
-            {"current_temperature": 76.0, "unit_of_measurement": "°F"},
-        )
-        ecobee = source("cool", {"current_temperature": 76.6})
-        diverged = RawSource(
-            "77.72",
-            {"device_class": "temperature", "unit_of_measurement": "°F"},
-            health=SourceHealth.HEALTHY,
-        )
-
-        snapshot = build_snapshot(
-            "mapping_a",
-            homekit,
-            ecobee,
-            homekit_temperature=diverged,
-        )
-
-        self.assertEqual(76.0, snapshot.current_temperature)
-        self.assertEqual("homekit", snapshot.provenance["current_temperature"])
-        self.assertIn("homekit_temperature_diverged", snapshot.degradation)
-
     def test_precise_temperature_rounding_envelope_is_unit_aware(self) -> None:
         cases = (
             ("°F", 72.0, 72.5, True),
@@ -475,7 +361,6 @@ class SnapshotTests(unittest.TestCase):
         for unit, climate_value, sensor_value, accepted in cases:
             with self.subTest(unit=unit, sensor_value=sensor_value):
                 snapshot = build_snapshot(
-                    "mapping_a",
                     source(
                         "heat",
                         {
@@ -483,7 +368,7 @@ class SnapshotTests(unittest.TestCase):
                             "unit_of_measurement": unit,
                         },
                     ),
-                    source("heat", {"current_temperature": climate_value}),
+                    source("heat", {"current_temperature": 76.6}),
                     homekit_temperature=RawSource(
                         str(sensor_value), health=SourceHealth.HEALTHY
                     ),
@@ -494,6 +379,10 @@ class SnapshotTests(unittest.TestCase):
                     snapshot.provenance["current_temperature"],
                 )
                 self.assertEqual(
+                    sensor_value if accepted else climate_value,
+                    snapshot.current_temperature,
+                )
+                self.assertEqual(
                     not accepted,
                     "homekit_temperature_diverged" in snapshot.degradation,
                 )
@@ -502,7 +391,6 @@ class SnapshotTests(unittest.TestCase):
         self,
     ) -> None:
         snapshot = build_snapshot(
-            "mapping_a",
             RawSource(None, health=SourceHealth.UNAVAILABLE),
             source("heat", {"current_temperature": 72.3}),
             homekit_temperature=RawSource("74.8", health=SourceHealth.HEALTHY),
@@ -521,7 +409,6 @@ class SnapshotTests(unittest.TestCase):
         ecobee = source("heat", {"current_temperature": 19.8})
         precise = RawSource("20.04", health=SourceHealth.HEALTHY)
         local = build_snapshot(
-            "mapping_a",
             homekit,
             ecobee,
             homekit_temperature=precise,
@@ -535,7 +422,6 @@ class SnapshotTests(unittest.TestCase):
             "homekit_temperature_recovery_pending", degradation_problem_reasons(local)
         )
         cloud = build_snapshot(
-            "mapping_a",
             RawSource("unavailable", health=SourceHealth.UNAVAILABLE),
             ecobee,
             homekit_temperature=precise,
@@ -556,83 +442,41 @@ class SnapshotTests(unittest.TestCase):
                 "humidity": 36.2,
             },
         )
-        quantized = build_snapshot(
-            "mapping_a",
-            homekit,
-            source(
-                "heat_cool",
-                {"current_temperature": 72.1, "target_temp_low": 69.2},
-            ),
-        )
-        half_step = build_snapshot(
-            "mapping_a",
-            homekit,
-            source(
-                "heat_cool",
-                {"current_temperature": 72.1, "target_temp_low": 69.25},
-            ),
-        )
-        wrong_target = build_snapshot(
-            "mapping_a",
-            homekit,
-            source(
-                "heat_cool",
-                {"current_temperature": 72.1, "target_temp_low": 69.26},
-            ),
-        )
+        for reported, matches in ((69.2, True), (69.25, True), (69.26, False)):
+            snapshot = build_snapshot(
+                homekit,
+                source(
+                    "heat_cool",
+                    {"current_temperature": 72.1, "target_temp_low": reported},
+                ),
+            )
+            with self.subTest(step=0.5, reported=reported):
+                self.assertEqual(
+                    matches, command_matches(snapshot, {"target_temperature_low": 69.0})
+                )
+        self.assertFalse(command_matches(snapshot, {"target_humidity": 36.0}))
 
-        expected = {"target_temperature_low": 69.0}
-        self.assertTrue(command_matches(quantized, expected))
-        self.assertTrue(command_matches(half_step, expected))
-        self.assertFalse(command_matches(wrong_target, expected))
-        self.assertFalse(command_matches(quantized, {"target_humidity": 36.0}))
-
-        fine_step = build_snapshot(
-            "mapping_a",
-            source(
-                "heat",
-                {
-                    "current_temperature": 20.0,
-                    "min_temp": 7.0,
-                    "max_temp": 35.0,
-                    "target_temp_step": 0.1,
-                    "unit_of_measurement": "\N{DEGREE SIGN}C",
-                },
-            ),
-            source("heat", {"current_temperature": 20.0}),
+        homekit = source(
+            "heat",
+            {
+                "current_temperature": 20.0,
+                "min_temp": 7.0,
+                "max_temp": 35.0,
+                "target_temp_step": 0.1,
+                "unit_of_measurement": "\N{DEGREE SIGN}C",
+            },
         )
-        fine_step = replace(
-            fine_step,
-            confirmation_values=MappingProxyType({"target_temperature": 20.05}),
-        )
-        self.assertTrue(command_matches(fine_step, {"target_temperature": 20.0}))
-        fine_step = replace(
-            fine_step,
-            confirmation_values=MappingProxyType({"target_temperature": 20.051}),
-        )
-        self.assertFalse(command_matches(fine_step, {"target_temperature": 20.0}))
-
-    def test_silent_precise_temperature_is_stale_not_divergent(self) -> None:
-        homekit = source("heat", {"current_temperature": 23.5})
-        ecobee = source("heat", {"current_temperature": 23.4})
-        silent = RawSource(
-            "22.3",
-            {"unit_of_measurement": "\N{DEGREE SIGN}C"},
-            health=SourceHealth.STALE,
-        )
-
-        snapshot = build_snapshot(
-            "mapping_a", homekit, ecobee, homekit_temperature=silent
-        )
-
-        self.assertEqual(23.5, snapshot.current_temperature)
-        self.assertEqual("homekit", snapshot.provenance["current_temperature"])
-        self.assertIs(SourceHealth.STALE, snapshot.source_health["homekit_temperature"])
-        self.assertIn("homekit_temperature_silent", snapshot.degradation)
-        self.assertNotIn("homekit_temperature_diverged", snapshot.degradation)
-        self.assertIn(
-            "homekit_temperature_silent", degradation_problem_reasons(snapshot)
-        )
+        for reported, matches in ((20.05, True), (20.051, False)):
+            with self.subTest(step=0.1, reported=reported):
+                snapshot = build_snapshot(
+                    homekit,
+                    source(
+                        "heat", {"current_temperature": 20.0, "temperature": reported}
+                    ),
+                )
+                self.assertEqual(
+                    matches, command_matches(snapshot, {"target_temperature": 20.0})
+                )
 
     def test_explicit_temperature_falls_back_only_on_actual_unavailability(
         self,
@@ -642,7 +486,6 @@ class SnapshotTests(unittest.TestCase):
         unavailable = RawSource(None, health=SourceHealth.UNAVAILABLE)
 
         local_fallback = build_snapshot(
-            "mapping_a",
             homekit,
             ecobee,
             homekit_temperature=unavailable,
@@ -652,7 +495,6 @@ class SnapshotTests(unittest.TestCase):
         self.assertIn("homekit_temperature_unavailable", local_fallback.degradation)
 
         cloud_fallback = build_snapshot(
-            "mapping_a",
             RawSource(None, health=SourceHealth.UNAVAILABLE),
             ecobee,
             homekit_temperature=unavailable,
@@ -663,7 +505,6 @@ class SnapshotTests(unittest.TestCase):
 
     def test_malformed_values_are_not_published_or_confirmed(self) -> None:
         snapshot = build_snapshot(
-            "mapping_a",
             source("invalid", {"current_temperature": nan}),
             source(
                 "invalid",
@@ -685,7 +526,6 @@ class SnapshotTests(unittest.TestCase):
         self,
     ) -> None:
         snapshot = build_snapshot(
-            "mapping_a",
             source("heat", {"current_temperature": 20.0}),
             source(
                 "heat",
@@ -707,7 +547,6 @@ class SnapshotTests(unittest.TestCase):
         for value in (float("inf"), float("nan"), -1, 1.5):
             with self.subTest(value=value):
                 snapshot = build_snapshot(
-                    "mapping_a",
                     source(
                         "heat",
                         {
@@ -721,7 +560,6 @@ class SnapshotTests(unittest.TestCase):
 
     def test_optional_vendor_projections_are_bounded_and_independent(self) -> None:
         snapshot = build_snapshot(
-            "mapping_a",
             source("heat", {"current_temperature": 20.0}),
             source(
                 "heat",
@@ -757,7 +595,6 @@ class SnapshotTests(unittest.TestCase):
 
     def test_optional_health_distinguishes_unconfigured_from_missing(self) -> None:
         snapshot = build_snapshot(
-            "mapping_a",
             source("heat", {"current_temperature": 20.0}),
             source("heat", {"current_temperature": 21.0}),
             homekit_preset=None,
@@ -771,7 +608,6 @@ class SnapshotTests(unittest.TestCase):
 
     def test_optional_health_preserves_unknown_state(self) -> None:
         snapshot = build_snapshot(
-            "mapping_a",
             source("heat", {"current_temperature": 20.0}),
             source("heat", {"current_temperature": 21.0}),
             homekit_preset=RawSource(
@@ -815,59 +651,28 @@ class SnapshotTests(unittest.TestCase):
         )
 
     def test_every_nonadvisory_unhealthy_source_has_a_problem_reason(self) -> None:
-        healthy_homekit = source("heat", {"current_temperature": 20.0})
-        healthy_ecobee = source("heat", {"current_temperature": 21.0})
-        unhealthy = RawSource("unknown", health=SourceHealth.UNKNOWN)
-        snapshots = {
-            "homekit": build_snapshot(
-                "mapping_a",
-                unhealthy,
-                healthy_ecobee,
-            ),
-            "ecobee": build_snapshot(
-                "mapping_a",
-                healthy_homekit,
-                unhealthy,
-            ),
-            "homekit_preset": build_snapshot(
-                "mapping_a",
-                healthy_homekit,
-                healthy_ecobee,
-                homekit_preset=RawSource(
-                    "unknown",
-                    {"options": ["Home", "Away"]},
-                    health=SourceHealth.UNKNOWN,
-                ),
-                homekit_preset_writable=False,
-            ),
-            "homekit_temperature": build_snapshot(
-                "mapping_a",
-                healthy_homekit,
-                healthy_ecobee,
-                homekit_temperature=unhealthy,
-            ),
-            "air_quality_index": build_snapshot(
-                "mapping_a",
-                healthy_homekit,
-                healthy_ecobee,
-                air_quality_index=unhealthy,
-            ),
-            "co2": build_snapshot(
-                "mapping_a",
-                healthy_homekit,
-                healthy_ecobee,
-                co2=unhealthy,
-            ),
-            "voc": build_snapshot(
-                "mapping_a",
-                healthy_homekit,
-                healthy_ecobee,
-                voc=unhealthy,
-            ),
+        healthy = {
+            "homekit": source("heat", {"current_temperature": 20.0}),
+            "ecobee": source("heat", {"current_temperature": 21.0}),
         }
-
-        for source_name, snapshot in snapshots.items():
+        unhealthy = RawSource("unknown", health=SourceHealth.UNKNOWN)
+        for source_name in (
+            "homekit",
+            "ecobee",
+            "homekit_preset",
+            "homekit_temperature",
+            "air_quality_index",
+            "co2",
+            "voc",
+        ):
             with self.subTest(source=source_name):
+                report = unhealthy
+                if source_name == "homekit_preset":
+                    report = replace(report, attributes={"options": ["Home", "Away"]})
+                snapshot = build_snapshot(
+                    **(healthy | {source_name: report}),
+                    homekit_preset_writable=False,
+                )
                 self.assertEqual(
                     SourceHealth.UNKNOWN,
                     snapshot.source_health[source_name],

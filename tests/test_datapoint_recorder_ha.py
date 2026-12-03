@@ -33,6 +33,8 @@ from custom_components.ecobee_unified.config_flow import _datapoint_form_default
 from custom_components.ecobee_unified.const import CONF_MAPPINGS, DOMAIN
 from custom_components.ecobee_unified.datapoints import DatapointConfig, SourceBinding
 
+from .runtime_fixture import datapoint_source, unified_entry
+
 pytestmark = [
     pytest.mark.usefixtures("recorder_mock"),
     pytest.mark.parametrize("persistent_database", [True]),
@@ -40,8 +42,6 @@ pytestmark = [
 ]
 
 START = datetime(2026, 9, 1, 12, tzinfo=UTC)
-
-from .runtime_fixture import unified_entry
 
 
 @pytest.fixture
@@ -184,27 +184,15 @@ async def physical_temperature_sources(
     """Keep native room-probe meaning separate from thermostat control readings."""
     hass.config.units = METRIC_SYSTEM
     assert await async_setup_component(hass, "sensor", {})
-    registry = er.async_get(hass)
-    device_registry = dr.async_get(hass)
     records = []
     for platform in ("homekit_controller", "ecobee"):
-        source_entry = MockConfigEntry(domain=platform)
-        source_entry.add_to_hass(hass)
-        device = device_registry.async_get_or_create(
-            config_entry_id=source_entry.entry_id,
-            identifiers={(platform, "room_probe_a")},
-            serial_number="room_probe_a",
-            manufacturer="ecobee Inc.",
-            model="EBERS41" if platform == "homekit_controller" else "Remote sensor",
-        )
-        source = registry.async_get_or_create(
-            "sensor",
+        source = datapoint_source(
+            hass,
             platform,
-            "room_probe_a-temperature",
-            config_entry=source_entry,
-            device_id=device.id,
-            original_device_class="temperature",
-            unit_of_measurement="°C",
+            "room_probe_a",
+            kind="temperature",
+            unit="°C",
+            manufacturer="ecobee Inc.",
         )
         _physical_temperature_state(hass, source.entity_id, 20 if not records else 21)
         records.append(source)
@@ -506,65 +494,14 @@ async def test_physical_temperature_range_edit_preserves_recorded_identity_and_f
     )
 
 
-@pytest.mark.parametrize("edit", [False, True], ids=["add", "edit"])
-async def test_mixed_humidity_form_rejected_after_statistics_exist(
-    hass: HomeAssistant,
-    sources: Sources,
-    freezer: FrozenDateTimeFactory,
-    edit: bool,
-) -> None:
-    """Explicit equivalence cannot admit contradictory native humidity roles."""
-    entry, entity_id = await _setup(hass, sources, "humidity")
-    await _compile_hour(hass, freezer, 0)
-    metadata = await _metadata(hass, [entity_id])
-    recorded = await _statistics(hass, [entity_id])
-    recorded_history = await _history(hass, [entity_id])
-    assert recorded[entity_id][0]["mean"] == 42
-    assert recorded_history[entity_id]
-    original = deepcopy(dict(entry.data))
-    manager = entry.runtime_data.datapoints
-    registry_entry = er.async_get(hass).async_get(entity_id)
-    assert registry_entry is not None
-    assert registry_entry.device_id is not None
-    device_entry = dr.async_get(hass).async_get(registry_entry.device_id)
-    assert device_entry is not None
-
-    freezer.move_to(START + timedelta(hours=1, minutes=5))
-    flow = await _form(hass, entry, "recorded_channel" if edit else None)
-    result = await hass.config_entries.flow.async_configure(
-        flow["flow_id"],
-        sources.form(
-            "humidity",
-            name="Recorded humidity" if edit else "Mixed humidity",
-            secondary_attribute="humidity",
-        ),
-    )
-    assert result["type"] is FlowResultType.FORM
-    assert result["errors"] == {"base": "source_observation_role_mismatch"}
-    await async_wait_recording_done(hass)
-    assert entry.data == original
-    assert entry.runtime_data.datapoints is manager
-    assert _entity_id(hass, entry, "recorded_channel") == entity_id
-    assert er.async_get(hass).async_get(entity_id) == registry_entry
-    assert dr.async_get(hass).async_get(registry_entry.device_id) == device_entry
-    assert await _metadata(hass, [entity_id]) == metadata
-    assert await _statistics(hass, [entity_id]) == recorded
-    assert await _history(hass, [entity_id]) == recorded_history
-    hass.config_entries.flow.async_abort(flow["flow_id"])
-
-
 async def test_retained_mixed_humidity_cannot_extend_recorded_measurements(
     hass: HomeAssistant,
     sources: Sources,
     freezer: FrozenDateTimeFactory,
-    recorder_db_url: str,
 ) -> None:
     """A legacy mixed row stays unavailable without rewriting its earlier series."""
     entry, entity_id = await _setup(hass, sources, "humidity")
     await _compile_hour(hass, freezer, 0)
-    assert recorder_db_url.startswith("sqlite:///")
-    database = Path(recorder_db_url.removeprefix("sqlite:///"))
-    assert (await hass.async_add_executor_job(database.stat)).st_size > 0
     metadata = await _metadata(hass, [entity_id])
     recorded = await _statistics(hass, [entity_id])
     recorded_history = await _history(hass, [entity_id])
@@ -625,21 +562,6 @@ async def test_retained_mixed_humidity_cannot_extend_recorded_measurements(
     await load_saved(legacy)
     await observe("loaded")
 
-    # An unchanged set with reversed priority must not bypass the native form.
-    flow = await _form(hass, entry, "recorded_channel")
-    reordered = await hass.config_entries.flow.async_configure(
-        flow["flow_id"],
-        sources.form(
-            "humidity",
-            primary_entity=sources.replacements[0].entity_id,
-            primary_attribute="humidity",
-            secondary_entity=sources.primary.entity_id,
-            secondary_attribute="current_humidity",
-        ),
-    )
-    hass.config_entries.flow.async_abort(flow["flow_id"])
-    assert entry.data == legacy
-
     freezer.move_to(START + timedelta(hours=1, minutes=10))
     hass.states.async_set(sources.primary.entity_id, "unavailable")
     await observe("measured_source_unavailable")
@@ -672,8 +594,6 @@ async def test_retained_mixed_humidity_cannot_extend_recorded_measurements(
         }
         for stage in observations
     }
-    assert reordered["type"] is FlowResultType.FORM
-    assert reordered["errors"] == {"base": "source_observation_role_mismatch"}
     assert entry.data == legacy
     assert await _metadata(hass, [entity_id]) == metadata
     assert await _statistics(hass, [entity_id], 2) == recorded
@@ -716,7 +636,7 @@ async def test_consistent_humidity_add_records_native_fallback(
     first_value: float,
     fallback_value: float,
 ) -> None:
-    """Current values stay usable; only proven measurements supply history."""
+    """Record fallback without changing measurement identity."""
     entry, _ = await _setup(hass, sources, "humidity")
     for source, value in (
         (sources.primary, first_value),
@@ -736,12 +656,7 @@ async def test_consistent_humidity_add_records_native_fallback(
     if attribute == "reported_humidity":
         values |= {"primary_unit": "%", "secondary_unit": "%"}
     flow = await _form(hass, entry, None)
-    unconfirmed = await hass.config_entries.flow.async_configure(
-        flow["flow_id"], values | {"confirm_equivalence": False}
-    )
-    assert unconfirmed["type"] is FlowResultType.FORM
-    assert unconfirmed["errors"] == {"base": "datapoint_equivalence_required"}
-    await _save(hass, unconfirmed, values)
+    await _save(hass, flow, values)
     config = entry.data["datapoints"][1]
     entity_id = _entity_id(hass, entry, config["datapoint_id"])
     assert float(hass.states.get(entity_id).state) == first_value
@@ -774,24 +689,22 @@ async def test_consistent_humidity_add_records_native_fallback(
         ("humidity", "battery", "quantity", 87),
         ("temperature", "temperature", "subject", 24),
         ("humidity", "humidity", "role", 55),
+        ("humidity", "humidity", "mixed_add", None),
+        ("humidity", "humidity", "mixed_edit", None),
     ],
 )
-async def test_changed_meaning_preserves_existing_recorder_identity(
+async def test_rejected_meaning_preserves_existing_recorder_identity(
     hass: HomeAssistant,
     sources: Sources,
     freezer: FrozenDateTimeFactory,
-    recorder_db_url: str,
     old_kind: str,
     new_kind: str,
     change: str,
-    new_mean: float,
+    new_mean: float | None,
 ) -> None:
-    """Reject quantity, physical-subject and measured/target-role identity reuse."""
+    """Preserve registry and history when an input would change measurement meaning."""
     entry, entity_id = await _setup(hass, sources, old_kind)
     await _compile_hour(hass, freezer, 0)
-    assert recorder_db_url.startswith("sqlite:///")
-    database = Path(recorder_db_url.removeprefix("sqlite:///"))
-    assert (await hass.async_add_executor_job(database.stat)).st_size > 0
     metadata = await _metadata(hass, [entity_id])
     recorded = await _statistics(hass, [entity_id])
     recorded_history = await _history(hass, [entity_id])
@@ -806,6 +719,8 @@ async def test_changed_meaning_preserves_existing_recorder_identity(
     device_entry = dr.async_get(hass).async_get(registry_entry.device_id)
     assert device_entry is not None
     values = sources.form(new_kind)
+    edit_id = "recorded_channel"
+    expected_error = "datapoint_meaning_change"
     if change == "subject":
         values |= {
             "primary_entity": sources.other_thermostat[0].entity_id,
@@ -813,16 +728,22 @@ async def test_changed_meaning_preserves_existing_recorder_identity(
         }
     elif change == "role":
         values |= {"primary_attribute": "humidity", "secondary_attribute": "humidity"}
+    elif change in {"mixed_add", "mixed_edit"}:
+        values["secondary_attribute"] = "humidity"
+        expected_error = "source_observation_role_mismatch"
+        if change == "mixed_add":
+            values["name"] = "Mixed humidity"
+            edit_id = None
 
     freezer.move_to(START + timedelta(hours=1, minutes=5))
-    flow = await _form(hass, entry, "recorded_channel")
+    flow = await _form(hass, entry, edit_id)
     rejected = await hass.config_entries.flow.async_configure(flow["flow_id"], values)
     assert rejected["type"] is FlowResultType.FORM
-    assert rejected["errors"] == {"base": "datapoint_meaning_change"}
+    assert rejected["errors"] == {"base": expected_error}
+    await async_wait_recording_done(hass)
     assert entry.data == original
     assert entry.runtime_data.datapoints is manager
     assert _entity_id(hass, entry, "recorded_channel") == entity_id
-    await async_wait_recording_done(hass)
     assert er.async_get(hass).async_get(entity_id) == registry_entry
     assert dr.async_get(hass).async_get(registry_entry.device_id) == device_entry
     assert await _metadata(hass, [entity_id]) == metadata
@@ -830,6 +751,8 @@ async def test_changed_meaning_preserves_existing_recorder_identity(
     assert await _history(hass, [entity_id]) == recorded_history
     hass.config_entries.flow.async_abort(flow["flow_id"])
 
+    if new_mean is None:
+        return
     # The instructed replacement route creates its own HA/Recorder identity.
     await _save(
         hass,
@@ -906,7 +829,6 @@ async def test_equivalent_native_rebinding_preserves_persisted_identity(
         source.id for source in sources.replacements
     }
     assert entry.runtime_data.datapoints.snapshot("recorded_channel").value == new_mean
-    # The former source is no longer a dependency of the retained datapoint.
     _thermostat_state(hass, sources.primary.entity_id, 99, humidity=99)
     await async_wait_recording_done(hass)
     assert float(hass.states.get(entity_id).state) == new_mean

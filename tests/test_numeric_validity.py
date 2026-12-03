@@ -30,12 +30,12 @@ from .runtime_fixture import CoreRuntimeTestCase
 
 
 def climate(
-    temperature: object = 74.0, *, unit: str = "°F", **attributes: object
+    current_temperature: object = 74.0, *, unit: str = "°F", **attributes: object
 ) -> RawSource:
     return RawSource(
         "heat",
         {
-            "current_temperature": temperature,
+            "current_temperature": current_temperature,
             "unit_of_measurement": unit,
             **attributes,
         },
@@ -85,7 +85,7 @@ class NumericValidityTests(unittest.TestCase):
         ):
             with self.subTest(unit=unit):
                 snapshot = build_snapshot(
-                    "mapping", climate(invalid, unit=unit), climate(fallback, unit=unit)
+                    climate(invalid, unit=unit), climate(fallback, unit=unit)
                 )
                 self.assertEqual(fallback, snapshot.current_temperature)
                 self.assertEqual("ecobee", snapshot.provenance["current_temperature"])
@@ -101,9 +101,7 @@ class NumericValidityTests(unittest.TestCase):
         homekit = climate(-1000)
         precise = RawSource("-1000", health=SourceHealth.HEALTHY)
         self.assertIsNone(homekit_temperature_agrees(precise, homekit))
-        snapshot = build_snapshot(
-            "mapping", homekit, climate(-1000), homekit_temperature=precise
-        )
+        snapshot = build_snapshot(homekit, climate(-1000), homekit_temperature=precise)
         self.assertFalse(snapshot.available)
         self.assertIsNone(snapshot.current_temperature)
         self.assertIn("homekit_temperature_invalid", snapshot.degradation)
@@ -112,7 +110,7 @@ class NumericValidityTests(unittest.TestCase):
     def test_real_extremes_and_disagreement_preserve_existing_ownership(self) -> None:
         precise = RawSource("74", health=SourceHealth.HEALTHY)
         snapshot = build_snapshot(
-            "mapping", climate(212), climate(74), homekit_temperature=precise
+            climate(212), climate(74), homekit_temperature=precise
         )
         self.assertEqual(212, snapshot.current_temperature)
         self.assertEqual("homekit", snapshot.provenance["current_temperature"])
@@ -126,7 +124,7 @@ class NumericValidityTests(unittest.TestCase):
             health=SourceHealth.HEALTHY,
         )
         snapshot = build_snapshot(
-            "mapping", climate(-40), climate(-40), homekit_temperature=precise
+            climate(-40), climate(-40), homekit_temperature=precise
         )
         self.assertEqual(-40, snapshot.current_temperature)
         self.assertEqual(
@@ -139,7 +137,6 @@ class NumericValidityTests(unittest.TestCase):
         for state in (None, "NaN", "1e400", "invalid"):
             with self.subTest(state=state):
                 snapshot = build_snapshot(
-                    "mapping",
                     climate(),
                     climate(),
                     homekit_temperature=RawSource(state, health=SourceHealth.HEALTHY),
@@ -158,7 +155,7 @@ class NumericValidityTests(unittest.TestCase):
         self,
     ) -> None:
         invalid = build_snapshot(
-            "mapping", climate(current_humidity=-1), climate(current_humidity=nan)
+            climate(current_humidity=-1), climate(current_humidity=nan)
         )
         self.assertIsNone(invalid.current_humidity)
         self.assertIn("homekit_current_humidity_invalid", invalid.degradation)
@@ -175,7 +172,7 @@ class NumericValidityTests(unittest.TestCase):
             climate(current_humidity=42),
         ):
             with self.subTest(attributes=homekit.attributes):
-                recovered = build_snapshot("mapping", homekit, climate())
+                recovered = build_snapshot(homekit, climate())
                 self.assertFalse(
                     any(reason.endswith("_invalid") for reason in recovered.degradation)
                 )
@@ -191,22 +188,13 @@ class NumericValidityTests(unittest.TestCase):
             ("target_temp_high", "target_temperature_high"),
         ):
             with self.subTest(attribute=attribute):
-                primary = replace(
-                    climate(), attributes={**climate().attributes, attribute: 10**400}
-                )
                 snapshot = build_snapshot(
-                    "mapping",
-                    primary,
-                    replace(
-                        climate(), attributes={**climate().attributes, attribute: 42}
-                    ),
+                    climate(**{attribute: 10**400}), climate(**{attribute: 42})
                 )
                 self.assertEqual(42, getattr(snapshot, field))
                 self.assertIn(f"homekit_{field}_invalid", snapshot.degradation)
                 self.assertTrue(snapshot.available)
-        vendor_invalid = build_snapshot(
-            "mapping", climate(), climate(fan_min_on_time=10**400)
-        )
+        vendor_invalid = build_snapshot(climate(), climate(fan_min_on_time=10**400))
         self.assertIsNone(vendor_invalid.minimum_fan_runtime)
         self.assertIn("ecobee_minimum_fan_runtime_invalid", vendor_invalid.degradation)
 
@@ -214,7 +202,6 @@ class NumericValidityTests(unittest.TestCase):
         self,
     ) -> None:
         snapshot = build_snapshot(
-            "mapping",
             climate(supported_features=1, min_temp=10**400, max_temp=90),
             climate(),
         )
@@ -225,9 +212,7 @@ class NumericValidityTests(unittest.TestCase):
 
     def test_nonfinite_and_overflowing_confirmation_never_confirm(self) -> None:
         # Confirmation values come from the Ecobee source's target only.
-        ecobee = climate()
-        ecobee = replace(ecobee, attributes={**ecobee.attributes, "temperature": 74})
-        snapshot = build_snapshot("mapping", climate(), ecobee)
+        snapshot = build_snapshot(climate(), climate(temperature=74))
         self.assertTrue(command_matches(snapshot, {"target_temperature": 74}))
         for value in (10**400, nan, inf, True):
             with self.subTest(value_type=type(value).__name__):
@@ -251,15 +236,9 @@ class NumericValidityTests(unittest.TestCase):
                     max_temp=90,
                     target_temp_step=step,
                 )
-                # Confirmation values come from the Ecobee source only.
-                ecobee = climate(target_temp_step=0.5)
-                ecobee = replace(
-                    ecobee, attributes={**ecobee.attributes, "temperature": 85}
-                )
                 snapshot = build_snapshot(
-                    "mapping",
                     homekit,
-                    ecobee,
+                    climate(target_temp_step=0.5, temperature=85),
                     temperature_step_fusion_proven=True,
                 )
                 self.assertEqual(1, snapshot.supported_features)
@@ -269,7 +248,6 @@ class NumericValidityTests(unittest.TestCase):
                 self.assertIn(
                     "homekit_target_temperature_step_invalid", snapshot.degradation
                 )
-                # Positive control: the Ecobee target is reported and confirms.
                 self.assertTrue(command_matches(snapshot, {"target_temperature": 85}))
                 self.assertFalse(command_matches(snapshot, {"target_temperature": 70}))
 
@@ -282,7 +260,6 @@ class NumericValidityTests(unittest.TestCase):
         ):
             with self.subTest(attributes=attributes):
                 snapshot = build_snapshot(
-                    "mapping",
                     climate(min_temp=50, max_temp=90, **attributes),
                     climate(target_temp_step=0.5),
                     temperature_step_fusion_proven=True,
@@ -325,7 +302,7 @@ class NumericBoundaryTests(CoreRuntimeTestCase):
                 assert source is not None
                 self.assertIs(SourceHealth.HEALTHY, source.health)
                 snapshot = build_snapshot(
-                    "mapping", homekit, climate(), homekit_temperature=source
+                    homekit, climate(), homekit_temperature=source
                 )
                 if expected is None:
                     self.assertIsNone(source.state)
@@ -406,7 +383,7 @@ class NumericBoundaryTests(CoreRuntimeTestCase):
                     physical_identity_proven=True,
                 )
                 assert source is not None
-                snapshot = build_snapshot("mapping", climate(), climate(), voc=source)
+                snapshot = build_snapshot(climate(), climate(), voc=source)
                 self.assertEqual(expected, snapshot.voc)
                 if expected is None:
                     self.assertIs(SourceHealth.UNAVAILABLE, source.health)

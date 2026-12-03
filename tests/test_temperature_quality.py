@@ -23,7 +23,6 @@ class TemperatureRecoveryTests(unittest.TestCase):
         self.assertFalse(recovery.observe(IDENTITY, original, False))
         self.assertTrue(recovery.observe(IDENTITY, original, False, confirmed=True))
         self.assertTrue(recovery.observe(IDENTITY, original, True))
-        self.assertTrue(recovery.observe(IDENTITY, original, True))
         changed = TemperatureObservation(IDENTITY, 23.6)
         self.assertFalse(recovery.observe(IDENTITY, changed, True))
 
@@ -70,28 +69,23 @@ class TemperatureRecoveryTests(unittest.TestCase):
 class TemperatureSilenceTests(unittest.TestCase):
     def test_two_unanswered_climate_changes_mark_the_sensor_silent(self) -> None:
         silence = TemperatureSilence()
-        silence.climate_changed(IDENTITY, START + timedelta(minutes=5))
-        self.assertFalse(silence.silent(IDENTITY, START, LATER))
-        silence.climate_changed(IDENTITY, START + timedelta(minutes=20))
-        self.assertTrue(silence.silent(IDENTITY, START, LATER))
-
-    def test_a_burst_of_changes_is_not_yet_silence(self) -> None:
-        silence = TemperatureSilence()
         first = START + timedelta(minutes=5)
+        # The precise report of this pair arrives just before the climate write.
+        precise = first - timedelta(milliseconds=5)
         silence.climate_changed(IDENTITY, first)
-        silence.climate_changed(IDENTITY, first + timedelta(seconds=1))
-        self.assertFalse(silence.silent(IDENTITY, START, first + timedelta(seconds=59)))
-        self.assertTrue(silence.silent(IDENTITY, START, first + timedelta(seconds=60)))
+        self.assertFalse(silence.silent(IDENTITY, precise, LATER))
+        silence.climate_changed(IDENTITY, START + timedelta(minutes=20))
+        self.assertTrue(silence.silent(IDENTITY, precise, LATER))
 
     def test_more_unanswered_changes_cannot_postpone_silence(self) -> None:
         silence = TemperatureSilence()
         first = START + timedelta(minutes=5)
-        for seconds in (0, 30, 59, 89, 119, 149, 179):
+        for seconds in (0, 1, 30, 59, 60, 89, 119, 149, 179):
             now = first + timedelta(seconds=seconds)
             silence.climate_changed(IDENTITY, now)
             self.assertLessEqual(len(silence.changes), 2)
             self.assertEqual(seconds >= 60, silence.silent(IDENTITY, START, now))
-            if 30 <= seconds < 60:
+            if 0 < seconds < 60:
                 self.assertEqual(first + timedelta(seconds=60), silence.deadline(now))
 
     def test_precise_answer_preserves_only_unanswered_pending_evidence(self) -> None:
@@ -114,26 +108,11 @@ class TemperatureSilenceTests(unittest.TestCase):
             silence.silent(IDENTITY, answer, first + timedelta(seconds=89))
         )
         self.assertTrue(silence.silent(IDENTITY, answer, first + timedelta(seconds=90)))
-        self.assertFalse(silence.silent(IDENTITY, first + timedelta(seconds=91), LATER))
-        self.assertIsNone(silence.deadline(LATER))
-
-    def test_a_later_precise_value_change_answers_earlier_changes(self) -> None:
-        silence = TemperatureSilence()
-        silence.climate_changed(IDENTITY, START + timedelta(minutes=5))
-        silence.climate_changed(IDENTITY, START + timedelta(minutes=20))
-        answered = START + timedelta(minutes=20, milliseconds=40)
+        answered = first + timedelta(seconds=91)
+        self.assertFalse(silence.silent(IDENTITY, answered, answered))
+        self.assertIsNone(silence.deadline(answered))
+        silence.climate_changed(IDENTITY, first + timedelta(minutes=2))
         self.assertFalse(silence.silent(IDENTITY, answered, LATER))
-        silence.climate_changed(IDENTITY, START + timedelta(minutes=30))
-        self.assertFalse(silence.silent(IDENTITY, answered, LATER))
-
-    def test_one_reordered_pair_is_tolerated(self) -> None:
-        silence = TemperatureSilence()
-        changed = START + timedelta(minutes=5)
-        silence.climate_changed(IDENTITY, changed)
-        # The precise report of this pair arrives just before the climate write.
-        self.assertFalse(
-            silence.silent(IDENTITY, changed - timedelta(milliseconds=5), LATER)
-        )
 
     def test_source_replacement_and_reset_require_fresh_evidence(self) -> None:
         silence = TemperatureSilence()

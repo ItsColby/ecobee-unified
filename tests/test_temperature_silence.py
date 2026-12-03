@@ -15,6 +15,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.ecobee_unified.const import (
     CONF_READ_POLICIES,
@@ -24,7 +25,10 @@ from custom_components.ecobee_unified.const import (
 )
 from custom_components.ecobee_unified.issue_ids import silent_temperature_issue_id
 from custom_components.ecobee_unified.manager import MappingManager
-from custom_components.ecobee_unified.models import SourceHealth
+from custom_components.ecobee_unified.models import (
+    SourceHealth,
+    degradation_problem_reasons,
+)
 from custom_components.ecobee_unified.repairs import (
     ReloadSilentTemperatureSourceFlow,
     async_create_fix_flow,
@@ -275,7 +279,9 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
 
                 await self._climate(manager, 22.0, 20)
                 silent = manager.snapshot(mapping_id)
-                self.assertIn("homekit_temperature_silent", silent.degradation)
+                self.assertIn(
+                    "homekit_temperature_silent", degradation_problem_reasons(silent)
+                )
                 self.assertNotIn("homekit_temperature_diverged", silent.degradation)
                 self.assertNotIn(
                     "homekit_temperature_recovery_pending", silent.degradation
@@ -313,7 +319,6 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
                 )
                 self.assertIsNotNone(self._issue())
 
-                # A new value ends silence but not rejection.
                 await self._precise(manager, "20.22")
                 reported = manager.snapshot(mapping_id)
                 self.assertNotIn("homekit_temperature_silent", reported.degradation)
@@ -527,8 +532,10 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
         finally:
             await manager.async_stop()
 
-    async def test_fix_flow_reloads_only_the_named_homekit_entry(self) -> None:
-        manager = await self._start("mapping_a")
+    async def _start_fix_flow(
+        self, mapping_id: str
+    ) -> tuple[MappingManager, MockConfigEntry, ReloadSilentTemperatureSourceFlow, str]:
+        manager = await self._start(mapping_id)
         entry = unified_entry(entry_id=manager.entry_id)
         entry.add_to_hass(self.hass)
         entry.runtime_data = EcobeeUnifiedRuntime(manager)
@@ -537,18 +544,22 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
         await self._climate(manager, 22.0, 20)
         source_entry_id = self.homekit.config_entry_id
         assert source_entry_id is not None
-        issue_id = silent_temperature_issue_id("mapping_a")
         flow = await async_create_fix_flow(
             self.hass,
-            issue_id,
+            silent_temperature_issue_id(mapping_id),
             {
                 "source_entry_id": source_entry_id,
                 "entry_id": manager.entry_id,
                 "mapping_id": self.silence_mapping.mapping_id,
             },
         )
-        self.assertIsInstance(flow, ReloadSilentTemperatureSourceFlow)
+        assert isinstance(flow, ReloadSilentTemperatureSourceFlow)
         flow.hass = self.hass
+        return manager, entry, flow, source_entry_id
+
+    async def test_fix_flow_reloads_only_the_named_homekit_entry(self) -> None:
+        manager, _, flow, source_entry_id = await self._start_fix_flow("mapping_a")
+        issue_id = silent_temperature_issue_id("mapping_a")
         form = await flow.async_step_init()
         self.assertIs(FlowResultType.FORM, form["type"])
         self.assertEqual("confirm", form["step_id"])
@@ -605,25 +616,7 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
         await manager.async_stop()
 
     async def test_fix_flow_does_not_interrupt_admitted_command(self) -> None:
-        manager = await self._start("repair_busy")
-        entry = unified_entry(entry_id=manager.entry_id)
-        entry.add_to_hass(self.hass)
-        entry.runtime_data = EcobeeUnifiedRuntime(manager)
-        entry.mock_state(self.hass, ConfigEntryState.LOADED)
-        await self._climate(manager, 21.0, 5)
-        await self._climate(manager, 22.0, 20)
-        source_entry_id = self.homekit.config_entry_id
-        assert source_entry_id is not None
-        flow = await async_create_fix_flow(
-            self.hass,
-            silent_temperature_issue_id("repair_busy"),
-            {
-                "source_entry_id": source_entry_id,
-                "entry_id": manager.entry_id,
-                "mapping_id": self.silence_mapping.mapping_id,
-            },
-        )
-        flow.hass = self.hass
+        manager, _, flow, _ = await self._start_fix_flow("repair_busy")
         try:
             with patch.object(self.hass.config_entries, "async_reload") as reload:
                 async with manager._command_slot(self.silence_mapping.mapping_id):
@@ -643,25 +636,7 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
             await manager.async_stop()
 
     async def test_repair_reload_is_owned_shielded_and_revalidated(self) -> None:
-        manager = await self._start("repair_running")
-        entry = unified_entry(entry_id=manager.entry_id)
-        entry.add_to_hass(self.hass)
-        entry.runtime_data = EcobeeUnifiedRuntime(manager)
-        entry.mock_state(self.hass, ConfigEntryState.LOADED)
-        await self._climate(manager, 21.0, 5)
-        await self._climate(manager, 22.0, 20)
-        source_id = self.homekit.config_entry_id
-        assert source_id is not None
-        flow = await async_create_fix_flow(
-            self.hass,
-            silent_temperature_issue_id("repair_running"),
-            {
-                "source_entry_id": source_id,
-                "entry_id": entry.entry_id,
-                "mapping_id": self.silence_mapping.mapping_id,
-            },
-        )
-        flow.hass = self.hass
+        manager, entry, flow, source_id = await self._start_fix_flow("repair_running")
         entered, release = asyncio.Event(), asyncio.Event()
 
         async def reload_source(entry_id: str) -> bool:

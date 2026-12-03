@@ -12,7 +12,6 @@ import probatio
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.const import UnitOfDensity, UnitOfRatio
-from homeassistant.core import ServiceCall
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
@@ -84,11 +83,6 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
     async def test_native_action_names_are_trimmed_before_length_validation(
         self,
     ) -> None:
-        calls: list[ServiceCall] = []
-
-        async def capture(call: ServiceCall) -> None:
-            calls.append(call)
-
         assert self.ecobee.device_id is not None
         cases = (
             (
@@ -105,8 +99,7 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
                 {"device_ids": [self.ecobee.device_id]},
             ),
         )
-        for service, _field, _limit, _data in cases:
-            self.hass.services.async_register("ecobee", service, capture)
+        calls = self._capture_service("ecobee", *(case[0] for case in cases))
         entry = unified_entry(
             unique_id=DOMAIN,
             data={CONF_MAPPINGS: [self.mapping.as_dict()]},

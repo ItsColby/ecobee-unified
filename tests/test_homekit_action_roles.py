@@ -15,7 +15,10 @@ from homeassistant.helpers import issue_registry as ir
 
 from custom_components.ecobee_unified.button import EcobeeUnifiedResumeProgramButton
 from custom_components.ecobee_unified.climate import EcobeeUnifiedClimate
-from custom_components.ecobee_unified.config_flow import _mapping_from_input
+from custom_components.ecobee_unified.config_flow import (
+    _mapping_form_defaults,
+    _mapping_from_input,
+)
 from custom_components.ecobee_unified.const import (
     CONF_ECOBEE_ENTITY,
     CONF_HOMEKIT_CLEAR_HOLD_ENTITY,
@@ -54,48 +57,40 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
             CONF_HOMEKIT_CLEAR_HOLD_ENTITY: self.clear_hold.entity_id,
         }
 
-    async def test_configuration_rejects_display_units_and_identify(self) -> None:
-        """Native metadata distinguishes these same-device incompatible roles."""
-
-        for source, metadata, error in (
+    async def test_configuration_rejects_incompatible_role_metadata(self) -> None:
+        for source, error, cases in (
             (
                 self.preset,
-                {"entity_category": EntityCategory.CONFIG},
                 "invalid_homekit_preset_source",
-            ),
-            (
-                self.preset,
-                {"translation_key": "temperature_display_units"},
-                "invalid_homekit_preset_source",
-            ),
-            (
-                self.clear_hold,
-                {"entity_category": EntityCategory.DIAGNOSTIC},
-                "invalid_homekit_clear_hold_source",
+                (
+                    {"entity_category": EntityCategory.CONFIG},
+                    {"translation_key": "temperature_display_units"},
+                ),
             ),
             (
                 self.clear_hold,
-                {"original_device_class": "identify"},
                 "invalid_homekit_clear_hold_source",
-            ),
-            (
-                self.clear_hold,
-                {"device_class": "restart"},
-                "invalid_homekit_clear_hold_source",
-            ),
-            (
-                self.clear_hold,
-                {"entity_category": EntityCategory.CONFIG},
-                "invalid_homekit_clear_hold_source",
+                (
+                    {"entity_category": EntityCategory.DIAGNOSTIC},
+                    {"original_device_class": "identify"},
+                    {"device_class": "restart"},
+                    {"entity_category": EntityCategory.CONFIG},
+                    {"translation_key": "setup"},
+                    {"translation_key": "provision_preferred_thread_credentials"},
+                ),
             ),
         ):
-            with self.subTest(metadata=metadata):
-                self.registry.async_update_entity(source.entity_id, **metadata)
-                with self.assertRaisesRegex(probatio.Invalid, error):
-                    _mapping_from_input(self.hass, self._mapping_input())
-                self.registry.async_update_entity(
-                    source.entity_id, **dict.fromkeys(metadata)
-                )
+            for metadata in cases:
+                with self.subTest(source=source.entity_id, metadata=metadata):
+                    self.registry.async_update_entity(source.entity_id, **metadata)
+                    try:
+                        with self.assertRaisesRegex(probatio.Invalid, error):
+                            _mapping_from_input(self.hass, self._mapping_input())
+                    finally:
+                        self.registry.async_update_entity(
+                            source.entity_id,
+                            **{key: getattr(source, key) for key in metadata},
+                        )
 
     async def test_configuration_accepts_clear_hold_translation_keys(self) -> None:
         """Accept HomeKit's Clear Hold key and entries registered before it."""
@@ -109,19 +104,6 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
                 self.assertEqual(
                     self.clear_hold.id, mapping[CONF_HOMEKIT_CLEAR_HOLD_ENTITY]
                 )
-
-    async def test_configuration_rejects_other_homekit_button_roles(self) -> None:
-        """Another translated HomeKit button is not Clear Hold."""
-
-        for translation_key in ("setup", "provision_preferred_thread_credentials"):
-            with self.subTest(translation_key=translation_key):
-                self.registry.async_update_entity(
-                    self.clear_hold.entity_id, translation_key=translation_key
-                )
-                with self.assertRaisesRegex(
-                    probatio.Invalid, "invalid_homekit_clear_hold_source"
-                ):
-                    _mapping_from_input(self.hass, self._mapping_input())
 
     async def test_configuration_validates_preset_options_not_current_value(
         self,
@@ -298,8 +280,11 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
         await self.manager.async_set_preset_mode("mapping_a", "Away", None)
         await self.manager.async_resume_program("mapping_a", None)
         self.assertEqual(
-            [renamed_preset.entity_id, renamed_clear_hold.entity_id],
-            [call.data["entity_id"] for call in self.calls],
+            [
+                {"entity_id": renamed_preset.entity_id, "option": "Away"},
+                {"entity_id": renamed_clear_hold.entity_id},
+            ],
+            [dict(call.data) for call in self.calls],
         )
 
     async def test_unavailable_with_registry_options_and_missing_saved_references(
@@ -322,13 +307,12 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
 
         self.registry.async_remove(self.preset.entity_id)
         self.registry.async_remove(self.clear_hold.entity_id)
+        defaults = _mapping_form_defaults(self.hass, self.mapping.as_dict())
+        self.assertEqual(self.preset.id, defaults[CONF_HOMEKIT_PRESET_ENTITY])
+        self.assertEqual(self.clear_hold.id, defaults[CONF_HOMEKIT_CLEAR_HOLD_ENTITY])
         mapping = _mapping_from_input(
             self.hass,
-            {
-                **self._mapping_input(),
-                CONF_HOMEKIT_PRESET_ENTITY: self.preset.id,
-                CONF_HOMEKIT_CLEAR_HOLD_ENTITY: self.clear_hold.id,
-            },
+            defaults,
             mapping_id=self.mapping.mapping_id,
             preserved=self.mapping,
         )

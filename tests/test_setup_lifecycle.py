@@ -92,7 +92,7 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
         """Cancellation during cleanup cannot strand datapoint listeners."""
         await self._check_datapoint_cleanup("cancel")
 
-    async def _check_datapoint_cleanup(self, phase: str) -> None:
+    def _entry_with_datapoint(self) -> MockConfigEntry:
         datapoint = DatapointConfig(
             datapoint_id="temperature",
             name="Temperature",
@@ -111,6 +111,10 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
             }
         )
         entry.add_to_hass(self.hass)
+        return entry
+
+    async def _check_datapoint_cleanup(self, phase: str) -> None:
+        entry = self._entry_with_datapoint()
         release = asyncio.Event()
         dispatched = asyncio.Event()
         forward_wait = asyncio.Event()
@@ -208,24 +212,7 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
         """A failing datapoint cleanup cannot leave the mapping manager active."""
         for error in (RuntimeError("stop failed"), asyncio.CancelledError()):
             with self.subTest(error=type(error).__name__):
-                datapoint = DatapointConfig(
-                    datapoint_id="temperature",
-                    name="Temperature",
-                    kind="temperature",
-                    unit="°C",
-                    semantic="physical_temperature",
-                    sources=(
-                        SourceBinding(self.homekit_temperature.id),
-                        SourceBinding(self.ecobee.id, "current_temperature"),
-                    ),
-                )
-                entry = unified_entry(
-                    data={
-                        CONF_MAPPINGS: [self.mapping.as_dict()],
-                        CONF_DATAPOINTS: [datapoint.as_dict()],
-                    }
-                )
-                entry.add_to_hass(self.hass)
+                entry = self._entry_with_datapoint()
                 with patch.object(
                     self.hass.config_entries, "async_forward_entry_setups"
                 ):

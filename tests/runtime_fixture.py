@@ -32,6 +32,79 @@ def unified_entry(**kwargs: Any) -> MockConfigEntry:
     )
 
 
+def register_source(
+    hass: HomeAssistant,
+    platform: str,
+    unique_id: str,
+    *,
+    device: bool = False,
+    domain: str = "climate",
+    physical_identity: str | None = None,
+) -> er.RegistryEntry:
+    """Register a source with the backend's native device identity when supplied."""
+    source_entry = MockConfigEntry(domain=platform)
+    source_entry.add_to_hass(hass)
+    device_id = None
+    if device:
+        identifiers = {(platform, f"device_{unique_id}")}
+        serial_number = None
+        if platform == "homekit_controller":
+            serial_number = physical_identity
+        elif platform == "ecobee" and physical_identity:
+            identifiers = {(platform, physical_identity)}
+        device_id = (
+            dr.async_get(hass)
+            .async_get_or_create(
+                config_entry_id=source_entry.entry_id,
+                identifiers=identifiers,
+                serial_number=serial_number,
+            )
+            .id
+        )
+    return er.async_get(hass).async_get_or_create(
+        domain,
+        platform,
+        unique_id,
+        config_entry=source_entry,
+        device_id=device_id,
+        suggested_object_id=unique_id,
+    )
+
+
+def datapoint_source(
+    hass: HomeAssistant,
+    platform: str,
+    serial: str = "SENSORA",
+    *,
+    kind: str = "humidity",
+    unit: str | None = "%",
+    domain: str = "sensor",
+    device: dr.DeviceEntry | None = None,
+    unique_id: str | None = None,
+    manufacturer: str = "ecobee",
+) -> er.RegistryEntry:
+    """Register a native datapoint source without publishing a state."""
+    config = MockConfigEntry(domain=platform)
+    config.add_to_hass(hass)
+    if device is None:
+        device = dr.async_get(hass).async_get_or_create(
+            config_entry_id=config.entry_id,
+            identifiers={(platform, serial)},
+            serial_number=serial,
+            manufacturer=manufacturer,
+            model="EBERS41" if platform == "homekit_controller" else "Remote sensor",
+        )
+    return er.async_get(hass).async_get_or_create(
+        domain,
+        platform,
+        unique_id or f"{serial}-{kind}",
+        config_entry=config,
+        device_id=device.id,
+        original_device_class=kind,
+        unit_of_measurement=unit,
+    )
+
+
 class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
     """Provide native fixtures and stop the manager before Core and storage."""
 
@@ -84,11 +157,9 @@ class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
         # The entity registry load waits for config entries to be initialized.
         await self.hass.config_entries.async_initialize()
         loader.async_setup(self.hass)
-        # This hass is not the pytest fixture's, so enable_custom_integrations does
-        # not apply. The integration is found because `custom_components/` is
-        # importable as a namespace package: tests/ is a package, so pytest's
-        # default prepend import mode puts the repository root on sys.path. Fail
-        # early with a clear error if that stops working.
+        # This bare hass bypasses enable_custom_integrations. Pytest prepends
+        # the parent of the tests package, making custom_components importable
+        # as a namespace package. Check that assumption before loading entries.
         await loader.async_get_integration(self.hass, DOMAIN)
         dr.async_setup(self.hass)
         await dr.async_load(self.hass, load_empty=True)
@@ -228,32 +299,13 @@ class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
         domain: str = "climate",
         physical_identity: str | None = None,
     ) -> er.RegistryEntry:
-        source_entry = MockConfigEntry(domain=platform)
-        source_entry.add_to_hass(self.hass)
-        device_id = None
-        if device:
-            identifiers = {(platform, f"device_{unique_id}")}
-            serial_number = None
-            if platform == "homekit_controller":
-                serial_number = physical_identity
-            elif platform == "ecobee" and physical_identity:
-                identifiers = {(platform, physical_identity)}
-            device_id = (
-                dr.async_get(self.hass)
-                .async_get_or_create(
-                    config_entry_id=source_entry.entry_id,
-                    identifiers=identifiers,
-                    serial_number=serial_number,
-                )
-                .id
-            )
-        entry = er.async_get(self.hass).async_get_or_create(
-            domain,
+        entry = register_source(
+            self.hass,
             platform,
             unique_id,
-            config_entry=source_entry,
-            device_id=device_id,
-            suggested_object_id=unique_id,
+            device=device,
+            domain=domain,
+            physical_identity=physical_identity,
         )
         attributes = self._attributes(20.0)
         if platform == "homekit_controller":

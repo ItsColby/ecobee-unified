@@ -10,29 +10,9 @@ from pytest_homeassistant.common import MockConfigEntry
 from custom_components.ecobee_unified.source_contracts import _device_for_reference
 
 
-async def test_physical_source_device_is_preserved(hass: HomeAssistant) -> None:
-    """A real device entry is the identity owner for its entity."""
-    config = MockConfigEntry(domain="homekit_controller")
-    config.add_to_hass(hass)
-    device = dr.async_get(hass).async_get_or_create(
-        config_entry_id=config.entry_id,
-        identifiers={("homekit_controller", "physical_thermostat_a")},
-        serial_number="THERMOSTAT-A",
-    )
-    entity = er.async_get(hass).async_get_or_create(
-        "climate",
-        "homekit_controller",
-        "physical_source_a",
-        config_entry=config,
-        device_id=device.id,
-    )
-    assert _device_for_reference(hass, entity.id) is device
-
-
-async def test_child_source_cannot_supply_physical_identity(
+async def test_only_physical_source_device_supplies_identity(
     hass: HomeAssistant,
 ) -> None:
-    """A child device cannot supply the parent device's serial as physical identity."""
     config = MockConfigEntry(domain="homekit_controller")
     config.add_to_hass(hass)
     registry = dr.async_get(hass)
@@ -46,11 +26,15 @@ async def test_child_source_cannot_supply_physical_identity(
         parent_device_id=parent.id,
         identifiers={("homekit_controller", "child_source_a")},
     )
-    entity = er.async_get(hass).async_get_or_create(
-        "climate",
-        "homekit_controller",
-        "child_climate_a",
-        config_entry=config,
-        device_id=child.id,
-    )
-    assert _device_for_reference(hass, entity.id) is None
+    for unique_id, device, expected in (
+        ("physical_source_a", parent, parent),
+        ("child_climate_a", child, None),
+    ):
+        entity = er.async_get(hass).async_get_or_create(
+            "climate",
+            "homekit_controller",
+            unique_id,
+            config_entry=config,
+            device_id=device.id,
+        )
+        assert _device_for_reference(hass, entity.id) is expected, unique_id

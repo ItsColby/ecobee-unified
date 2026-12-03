@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util.unit_conversion import TemperatureConverter
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from pytest_homeassistant.common import (
     MockConfigEntry,
     async_fire_time_changed_exact,
@@ -919,6 +920,35 @@ async def test_climate_attributes_cannot_relabel_units_or_temperature_semantics(
     )
     with pytest.raises(ValueError, match="source_unit_mismatch"):
         validate_datapoint(hass, config)
+
+
+async def test_cached_climate_temperature_keeps_serialized_unit(
+    hass: HomeAssistant,
+) -> None:
+    first = _source(hass, "homekit_controller", domain="climate", unit=None)
+    second = _source(hass, "ecobee", domain="climate", unit=None)
+    for source in (first, second):
+        hass.states.async_set(
+            source.entity_id,
+            "cool",
+            {"current_temperature": 20, "temperature_unit": "°C"},
+        )
+    config = _config(
+        kind="temperature",
+        unit="°C",
+        semantic="control_temperature",
+        sources=(
+            SourceBinding(first.id, "current_temperature"),
+            SourceBinding(second.id, "current_temperature"),
+        ),
+    )
+    hass.config.units = US_CUSTOMARY_SYSTEM
+
+    validate_datapoint(hass, config)
+    manager = DatapointManager(hass, "unified", (config,))
+    await manager.async_start()
+    assert manager.snapshot(config.datapoint_id).value == 20
+    await manager.async_stop()
 
 
 async def test_active_profile_uses_native_climate_mode_not_hold_preset(

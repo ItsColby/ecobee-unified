@@ -30,6 +30,9 @@ python -m mypy
 python -m pytest tests
 ```
 
+Use pytest for the complete suite: unittest discovery alone does not collect the
+module-level async Home Assistant tests.
+
 Fixtures exercise real Core registries, state machines, and dispatch with
 simulated sources and writers. Add regressions at the affected boundary. For
 timing and lifecycle changes, cover success and interruption or late events.

@@ -25,6 +25,7 @@ from .const import (
     DOMAIN,
     NAME,
 )
+from .flow_mappings import OPTIONAL_SOURCE_KEYS
 
 _MAPPING_SOURCE_LABELS = {
     CONF_HOMEKIT_ENTITY: "HomeKit thermostat",
@@ -130,7 +131,14 @@ def _review_ambiguous_entities(
     for row in rows:
         if row is None:
             continue
-        references = [row.get(field) for field in _MAPPING_SOURCE_LABELS]
+        references = [
+            row.get(field)
+            for field in (
+                CONF_HOMEKIT_ENTITY,
+                CONF_ECOBEE_ENTITY,
+                *OPTIONAL_SOURCE_KEYS,
+            )
+        ]
         references.extend(source.get("entity") for source in row.get("sources", []))
         for reference in references:
             if reference:

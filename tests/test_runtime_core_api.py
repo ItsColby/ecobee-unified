@@ -2273,7 +2273,10 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         entry = unified_entry(
             title="Ecobee Unified",
             unique_id=DOMAIN,
-            data={CONF_MAPPINGS: [stored_mapping, mapping_b.as_dict()]},
+            data={
+                CONF_MAPPINGS: [stored_mapping, mapping_b.as_dict()],
+                "future_field": {"opaque": ["preserve", 1]},
+            },
         )
         entry.add_to_hass(self.hass)
         result = await self._open(entry)
@@ -2329,6 +2332,7 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
             {"opaque": ["preserve", 2]},
             entry.data[CONF_MAPPINGS][0]["future_mapping_field"],
         )
+        self.assertEqual({"opaque": ["preserve", 1]}, entry.data["future_field"])
 
     async def test_reconfigure_adds_mapping_and_rejects_last_removal(self) -> None:
         homekit_b = self._source(

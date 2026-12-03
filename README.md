@@ -9,7 +9,8 @@ HomeKit device. Combine equivalent room and contextual readings with
 
 You need Home Assistant Core **2026.11.3 or later**, plus a working HomeKit Device
 climate and Ecobee climate whose registry identities match the same physical
-thermostat.
+thermostat. Unified accepts no account credentials and cannot replace an
+unavailable source integration.
 
 ## Start here
 

@@ -105,12 +105,17 @@ class SourceReader:
             now=now,
             report_times=report_times,
         )
+        # Core serializes the unit its values were converted to; a global unit
+        # change leaves cached values in that unit until the source next reports.
+        serialized_unit = source.attributes.get("temperature_unit")
+        unit = (
+            serialized_unit
+            if serialized_unit in {u.value for u in UnitOfTemperature}
+            else self.hass.config.units.temperature_unit
+        )
         return RawSource(
             source.state,
-            {
-                **source.attributes,
-                ATTR_UNIT_OF_MEASUREMENT: self.hass.config.units.temperature_unit,
-            },
+            {**source.attributes, ATTR_UNIT_OF_MEASUREMENT: unit},
             age_seconds=source.age_seconds,
             health=source.health,
             reported_at=source.reported_at,

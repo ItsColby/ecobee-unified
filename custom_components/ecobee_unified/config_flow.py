@@ -60,7 +60,7 @@ from .flow_mappings import (
 )
 from .flow_review import _reconfigure_summary
 from .models import (
-    READ_POLICIES,
+    DEFAULT_READ_POLICY,
     READ_POLICY_FIELDS,
     READ_POLICY_OPTIONS,
     MappingConfig,
@@ -86,8 +86,6 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def async_get_options_flow(
         config_entry: config_entries.ConfigEntry,
     ) -> config_entries.OptionsFlow:
-        """Return changeable timing options."""
-
         return EcobeeUnifiedOptionsFlow()
 
     async def async_step_user(
@@ -440,7 +438,7 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class EcobeeUnifiedOptionsFlow(config_entries.OptionsFlowWithReload):
-    """Manage cadence-backed freshness and confirmation thresholds."""
+    """Manage timing, silent-source reload and read-policy options."""
 
     def __init__(self) -> None:
         self._original_options: dict[str, Any] | None = None
@@ -532,7 +530,7 @@ class EcobeeUnifiedOptionsFlow(config_entries.OptionsFlowWithReload):
         errors: dict[str, str] = {}
         if user_input is not None:
             if any(
-                user_input.get(field) not in READ_POLICIES
+                user_input.get(field) not in READ_POLICY_OPTIONS
                 for field in READ_POLICY_FIELDS
             ):
                 errors["base"] = "invalid_read_policy"
@@ -547,7 +545,7 @@ class EcobeeUnifiedOptionsFlow(config_entries.OptionsFlowWithReload):
         defaults = current if user_input is None else user_input
         schema: dict[probatio.Marker, Any] = {
             probatio.Required(
-                field, default=defaults.get(field, "homekit_first")
+                field, default=defaults.get(field, DEFAULT_READ_POLICY)
             ): SelectSelector(
                 SelectSelectorConfig(
                     options=list(READ_POLICY_OPTIONS), translation_key="read_policy"

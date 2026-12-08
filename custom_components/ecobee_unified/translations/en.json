@@ -487,14 +487,11 @@
     "invalid_temperature_range": {
       "message": "Set the heating target at or below the cooling target."
     },
-    "invalid_vacation_name": {
-      "message": "Use a vacation name containing 1–12 characters after surrounding spaces are removed."
-    },
     "invalid_vacation_options": {
-      "message": "Choose auto or on for the vacation fan mode and a whole-number minimum fan runtime from 0 to 60 minutes."
+      "message": "Use a whole-number minimum fan runtime from 0 to 60 minutes."
     },
     "invalid_vacation_period": {
-      "message": "Supply each date with its corresponding time, using YYYY-MM-DD and HH:MM:SS. When both start and end are supplied, the end must be later than the start."
+      "message": "When both start and end are supplied, the end must be later than the start."
     },
     "invalid_vacation_temperature": {
       "message": "Enter a finite numeric vacation temperature in the mapped Ecobee climate’s temperature unit."

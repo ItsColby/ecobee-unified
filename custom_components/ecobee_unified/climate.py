@@ -239,7 +239,6 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
                 key: value.value for key, value in snapshot.source_health.items()
             },
             "selected_sources": dict(snapshot.provenance),
-            "degradation": list(snapshot.degradation),
             "problem_reasons": list(degradation_problem_reasons(snapshot)),
             "advisories": list(degradation_advisories(snapshot)),
             "ecobee_preset_mode": snapshot.ecobee_preset_mode,

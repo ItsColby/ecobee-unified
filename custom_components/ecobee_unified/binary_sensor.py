@@ -52,7 +52,7 @@ class EcobeeSourceDegradedBinarySensor(EcobeeUnifiedEntity, BinarySensorEntity):
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _unrecorded_attributes = frozenset(
-        {"advisories", "problem_reasons", "reasons", "source_health"}
+        {"advisories", "problem_reasons", "source_health"}
     )
 
     @property
@@ -65,7 +65,6 @@ class EcobeeSourceDegradedBinarySensor(EcobeeUnifiedEntity, BinarySensorEntity):
     def extra_state_attributes(self) -> dict[str, object]:
         snapshot = self._snapshot
         return {
-            "reasons": list(snapshot.degradation),
             "problem_reasons": list(degradation_problem_reasons(snapshot)),
             "advisories": list(degradation_advisories(snapshot)),
             "source_health": {

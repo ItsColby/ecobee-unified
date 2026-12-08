@@ -220,9 +220,9 @@ A per-mapping FIFO lock serializes service calls and live eligibility checks
 through writer return. A new tracked command supersedes any pending confirmation
 on that mapping and cancels its timeout.
 
-The push-driven climate, button, number and notify platforms
-disable Core's platform-wide update semaphore (`PARALLEL_UPDATES = 0`) so that
-one mapping's writer cannot block other mappings.
+Every platform disables Core's platform-wide update semaphore
+(`PARALLEL_UPDATES = 0`) so that one mapping's writer cannot block other
+mappings.
 
 The climate's `command_confirmation` contains the latest tracked command's
 `revision`, `operation`, and `status`.
@@ -274,6 +274,6 @@ availability. The number also requires a projected value.
 The climate uses the stable mapping ID as its unique ID. Siblings append fixed
 suffixes. All attach to the HomeKit device and use native translated names.
 
-The climate publishes bounded source health, selected-source names, degradation, vendor context, and comfort-sensor lists. It omits elapsed ages from entity attributes to avoid clock-only Recorder writes. Comfort-sensor lists, command confirmation, problem reasons, and advisories are marked unrecorded on the climate. The problem entity marks its detail attributes unrecorded. Equipment stage is an enum. AQI, CO2, and VOC are native measurement sensors with declared quantities and units. Source integrations retain their data, and live Unified state can contain source names.
+The climate publishes bounded source health, selected-source names, vendor context, and comfort-sensor lists. It omits elapsed ages from entity attributes to avoid clock-only Recorder writes. Equipment stage is an enum. AQI, CO2, and VOC are native measurement sensors with declared quantities and units. Source integrations retain their data, and live Unified state can contain source names.
 
 The [diagnostic export](../custom_components/ecobee_unified/diagnostics.py) has a separate allow list. It labels mappings as `mapping_1`, `mapping_2`, and so on and includes schema versions, availability, capability predicates, source health and current ages, field provenance, degradation, and bounded command metadata. It omits mapping names and IDs, sensor names, source entity/device identifiers, raw states and attributes, measurements, command payloads, notification text, credentials, and raw backend errors. Source and command ages are recomputed when diagnostics are requested without publishing a new entity state. Source-service exceptions are translated without propagating arbitrary upstream error text.

@@ -577,6 +577,7 @@ class SnapshotTests(unittest.TestCase):
             RawSource(None, health=SourceHealth.UNAVAILABLE),
             None,
             CommandSummary(2, "set_temperature", CommandStatus.PENDING, 3),
+            homekit_preset_writable=True,
         )
         self.assertTrue(snapshot.available)
         self.assertEqual(8, len(snapshot.active_sensors))

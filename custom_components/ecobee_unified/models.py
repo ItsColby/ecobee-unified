@@ -1,4 +1,4 @@
-"""Pure data models and normalization for Ecobee Unified."""
+"""Data models and normalization for Ecobee Unified."""
 
 from __future__ import annotations
 
@@ -8,6 +8,13 @@ from enum import StrEnum
 from math import isclose, isfinite
 from types import MappingProxyType
 from typing import Any
+
+from homeassistant.components.climate import (
+    ClimateEntityFeature,
+    HVACAction,
+    HVACMode,
+)
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 
 from .const import (
     MAX_ATTRIBUTE_ITEMS,
@@ -24,15 +31,10 @@ from .const import (
     SUFFIX_VOC,
 )
 
-UNAVAILABLE_STATES = frozenset({"unknown", "unavailable"})
-HVAC_MODES = frozenset({"off", "heat", "cool", "heat_cool", "auto", "dry", "fan_only"})
-HVAC_ACTIONS = frozenset(
-    {"cooling", "defrosting", "drying", "fan", "heating", "idle", "off", "preheating"}
-)
+UNAVAILABLE_STATES = frozenset({STATE_UNKNOWN, STATE_UNAVAILABLE})
+HVAC_MODES = frozenset(HVACMode)
+HVAC_ACTIONS = frozenset(HVACAction)
 TEMPERATURE_UNITS = frozenset({"°C", "°F"})
-TARGET_TEMPERATURE_FEATURE = 1
-TARGET_TEMPERATURE_RANGE_FEATURE = 2
-TARGET_HUMIDITY_FEATURE = 4
 TEMPERATURE_CONFIRMATION_FIELDS = frozenset(
     {
         "target_temperature",
@@ -289,14 +291,14 @@ STANDARD_FIELDS: tuple[tuple[str, str, str], ...] = (
     ("fan_mode", "fan_mode", "text"),
 )
 
+DEFAULT_READ_POLICY = "homekit_first"
 _READ_POLICY_ORDERS = {
-    "homekit_first": ("homekit", "ecobee"),
+    DEFAULT_READ_POLICY: ("homekit", "ecobee"),
     "ecobee_first": ("ecobee", "homekit"),
     "homekit_only": ("homekit",),
     "ecobee_only": ("ecobee",),
 }
 READ_POLICY_OPTIONS = tuple(_READ_POLICY_ORDERS)
-READ_POLICIES = frozenset(_READ_POLICY_ORDERS)
 READ_POLICY_FIELDS = (
     "hvac_mode",
     "current_temperature",
@@ -424,7 +426,7 @@ def build_snapshot(
     co2: RawSource | None = None,
     voc: RawSource | None = None,
     command: CommandSummary | None = None,
-    homekit_preset_writable: bool | None = None,
+    homekit_preset_writable: bool = False,
     homekit_clear_hold_writable: bool = False,
     temperature_step_fusion_proven: bool = False,
     physical_identity_proven: bool = True,
@@ -435,12 +437,6 @@ def build_snapshot(
     read_policies: Mapping[str, str] | None = None,
 ) -> NormalizedSnapshot:
     """Normalize each selected source exactly once with deterministic ownership."""
-
-    homekit_preset_writable = (
-        bool(homekit_preset and homekit_preset.usable)
-        if homekit_preset_writable is None
-        else homekit_preset_writable
-    )
 
     values: dict[str, Any] = {}
     provenance: dict[str, str] = {}
@@ -453,22 +449,22 @@ def build_snapshot(
             else "physical_identity_unproven"
         )
 
-    hvac_policy = policies.get("hvac_mode", "homekit_first")
+    hvac_policy = policies.get("hvac_mode", DEFAULT_READ_POLICY)
     hvac_mode, owner = _select_state(homekit, ecobee, hvac_policy)
     if owner:
         provenance["hvac_mode"] = owner
-        if owner == "ecobee" and hvac_policy == "homekit_first":
+        if owner == "ecobee" and hvac_policy == DEFAULT_READ_POLICY:
             degradation.add("homekit_read_fallback")
     else:
         degradation.add("hvac_mode_unavailable")
 
     for target, attribute, value_type in STANDARD_FIELDS:
-        policy = policies.get(target, "homekit_first")
+        policy = policies.get(target, DEFAULT_READ_POLICY)
         value, owner = _select_attribute(homekit, ecobee, attribute, value_type, policy)
         values[target] = value
         if owner:
             provenance[target] = owner
-            if owner == "ecobee" and policy == "homekit_first":
+            if owner == "ecobee" and policy == DEFAULT_READ_POLICY:
                 degradation.add("homekit_read_fallback")
 
     values["target_temperature_low"], values["target_temperature_high"] = (
@@ -485,7 +481,7 @@ def build_snapshot(
             homekit,
             ecobee,
             recovery_pending=homekit_temperature_recovery_pending,
-            policy=policies.get("current_temperature", "homekit_first"),
+            policy=policies.get("current_temperature", DEFAULT_READ_POLICY),
         )
     )
     if temperature_owner:
@@ -686,7 +682,7 @@ def _select_current_temperature(
             return cloud_value, "ecobee", degradation
         if policy == "ecobee_only":
             return None, None, {"current_temperature_unavailable"}
-    elif policy not in READ_POLICIES:
+    elif policy not in READ_POLICY_OPTIONS:
         return None, None, {"current_temperature_unavailable"}
     precise_value, agrees = _homekit_temperature_comparison(
         homekit_temperature, homekit
@@ -820,7 +816,10 @@ def _temperature_metadata(
     min_temp, max_temp, unit = _temperature_bounds(homekit, source_name="homekit")
     provenance: dict[str, str] = {}
     degradation: set[str] = set()
-    temperature_features = TARGET_TEMPERATURE_FEATURE | TARGET_TEMPERATURE_RANGE_FEATURE
+    temperature_features = (
+        ClimateEntityFeature.TARGET_TEMPERATURE
+        | ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
+    )
     if min_temp is None or max_temp is None or unit is None:
         if supported_features & temperature_features:
             supported_features &= ~temperature_features
@@ -906,13 +905,13 @@ def _humidity_metadata(
         "min_humidity": None,
         "max_humidity": None,
     }
-    if not supported_features & TARGET_HUMIDITY_FEATURE:
+    if not supported_features & ClimateEntityFeature.TARGET_HUMIDITY:
         return supported_features, values, {}, set()
     minimum = _usable_source_attribute(homekit, "min_humidity", "humidity")
     maximum = _usable_source_attribute(homekit, "max_humidity", "humidity")
     if minimum is None or maximum is None or minimum > maximum:
         return (
-            supported_features & ~TARGET_HUMIDITY_FEATURE,
+            supported_features & ~ClimateEntityFeature.TARGET_HUMIDITY,
             values,
             {},
             {"homekit_humidity_bounds_unavailable"},

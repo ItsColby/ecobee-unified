@@ -75,9 +75,6 @@ from .temperature_quality import (
     TemperatureSilence,
 )
 
-# See HomeKit write granularity in docs/upstream-contracts.md for the writer proof.
-HOMEKIT_WRITER_GRANULARITY_PROVEN = True
-
 
 class MappingManager(CommandRunner):
     """Own all state interpretation for one Ecobee Unified config entry."""
@@ -346,9 +343,7 @@ class MappingManager(CommandRunner):
             command=self._tracker.summary(mapping_id),
             homekit_preset_writable=homekit_preset_writable,
             homekit_clear_hold_writable=homekit_clear_hold_writable,
-            temperature_step_fusion_proven=(
-                physical_identity_proven and HOMEKIT_WRITER_GRANULARITY_PROVEN
-            ),
+            temperature_step_fusion_proven=physical_identity_proven,
             physical_identity_proven=physical_identity_proven,
             physical_identity_mismatch=(
                 identity_status is PhysicalIdentityStatus.MISMATCH

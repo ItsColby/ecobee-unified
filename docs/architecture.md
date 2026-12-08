@@ -247,8 +247,7 @@ Editing can preserve an unchanged saved reference that is temporarily missing, a
 
 The config entry schema is version 1.5. Core runs no migration for entries already at that version. For older major versions and differing minor versions, `async_migrate_entry` raises a translated `ConfigEntryError` with a remove-and-re-add message. Core rejects a future major version before calling that callback and reports its own migration error. None of these unsupported-version paths rewrites the entry. Datapoints and read preferences are optional. Minor version 5 prevents older code that ignores range fields from silently losing a configured selection policy: version 2026.9.17 rejects this newer schema. Code-only downgrade therefore requires a separately reviewed compatible configuration or recovery plan.
 
-[Entry setup](../custom_components/ecobee_unified/__init__.py) cleans up legacy
-Repairs first and can preserve their dismissals in entry data. It rejects
+[Entry setup](../custom_components/ecobee_unified/__init__.py) rejects
 duplicate mapping IDs before creating the runtime or changing the entity
 registry. It then installs the typed runtime, removes obsolete Unified entities
 owned by the entry, starts the mapping manager and any datapoint manager, and

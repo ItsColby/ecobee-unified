@@ -374,3 +374,10 @@ class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
         return await self.hass.config_entries.flow.async_configure(
             result["flow_id"], values
         )
+
+    async def _edit_row(
+        self, entry: MockConfigEntry, datapoint_id: str
+    ) -> dict[str, Any]:
+        """Open the options flow on the datapoint edit form for one saved row."""
+        result = await self._next(await self._open(entry), "datapoint_edit")
+        return await self._submit(result, {"datapoint_id": datapoint_id})

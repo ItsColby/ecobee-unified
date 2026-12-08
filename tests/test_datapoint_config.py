@@ -98,8 +98,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
         )
         entry = self._entry([first, second, retained])
         original = deepcopy(dict(entry.data))
-        result = await self._next(await self._open(entry), "datapoint_edit")
-        result = await self._submit(result, {"datapoint_id": first["datapoint_id"]})
+        result = await self._edit_row(entry, first["datapoint_id"])
         edit = self._values(
             name="Edited humidity",
             primary_entity=self.ecobee.entity_id,
@@ -284,10 +283,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
         ):
             with self.subTest(bounds=bounds):
                 saved = deepcopy(entry.data["datapoints"][0])
-                result = await self._next(await self._open(entry), "datapoint_edit")
-                result = await self._submit(
-                    result, {"datapoint_id": saved["datapoint_id"]}
-                )
+                result = await self._edit_row(entry, saved["datapoint_id"])
                 defaults = _datapoint_form_defaults(self.hass, saved)
                 for field in ("minimum_value", "maximum_value"):
                     self.assertEqual(saved[field], defaults.get(field))
@@ -324,10 +320,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
             ):
                 with self.subTest(unit=unit, bounds=celsius):
                     saved = deepcopy(entry.data["datapoints"][0])
-                    result = await self._next(await self._open(entry), "datapoint_edit")
-                    result = await self._submit(
-                        result, {"datapoint_id": saved["datapoint_id"]}
-                    )
+                    result = await self._edit_row(entry, saved["datapoint_id"])
                     values = _datapoint_form_defaults(self.hass, saved) | {"unit": unit}
                     if maximum is not None:
                         result = await self._submit(
@@ -361,8 +354,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
             self._physical_temperature_values(minimum_value=-12.5, maximum_value=40),
         )
         entry = self._entry([original])
-        result = await self._next(await self._open(entry), "datapoint_edit")
-        result = await self._submit(result, {"datapoint_id": original["datapoint_id"]})
+        result = await self._edit_row(entry, original["datapoint_id"])
         defaults = _datapoint_form_defaults(self.hass, original)
         for bounds in (
             {"minimum_value": 9.5, "maximum_value": 104},
@@ -455,8 +447,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
             entry,
             data=dict(entry.data) | {"datapoints": [original_row, added]},
         )
-        result = await self._next(await self._open(entry), "datapoint_edit")
-        result = await self._submit(result, {"datapoint_id": added["datapoint_id"]})
+        result = await self._edit_row(entry, added["datapoint_id"])
         values = _datapoint_form_defaults(self.hass, added) | {
             "name": "Renamed humidity",
             "confirm_equivalence": False,
@@ -547,8 +538,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
         saved["sources"][1]["attribute"] = "humidity"
         entry = self._entry([saved])
         original_data = deepcopy(dict(entry.data))
-        result = await self._next(await self._open(entry), "datapoint_edit")
-        result = await self._submit(result, {"datapoint_id": saved["datapoint_id"]})
+        result = await self._edit_row(entry, saved["datapoint_id"])
         with patch.object(self.hass.config_entries, "async_reload") as reload:
             result = await self._submit(
                 result,
@@ -596,8 +586,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
         self.assertEqual("control_temperature", before.attributes["semantic"])
         self.assertEqual("temperature", before.attributes["device_class"])
 
-        result = await self._next(await self._open(entry), "datapoint_edit")
-        result = await self._submit(result, {"datapoint_id": original["datapoint_id"]})
+        result = await self._edit_row(entry, original["datapoint_id"])
         values = _datapoint_form_defaults(self.hass, original) | self._values(
             semantic="control_temperature"
         )
@@ -727,10 +716,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
                 row = _datapoint_from_input(self.hass, original_values)
                 entry = self._entry([row])
                 original_data = deepcopy(dict(entry.data))
-                result = await self._next(await self._open(entry), "datapoint_edit")
-                result = await self._submit(
-                    result, {"datapoint_id": row["datapoint_id"]}
-                )
+                result = await self._edit_row(entry, row["datapoint_id"])
                 values = (
                     _datapoint_form_defaults(self.hass, row)
                     | changes
@@ -769,10 +755,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
                 if values["kind"] in {"number", "text"}:
                     row["semantic"] = "preserved_source_meaning"
                 entry = self._entry([row])
-                result = await self._next(await self._open(entry), "datapoint_edit")
-                result = await self._submit(
-                    result, {"datapoint_id": row["datapoint_id"]}
-                )
+                result = await self._edit_row(entry, row["datapoint_id"])
                 result = await self._submit(
                     result,
                     _datapoint_form_defaults(self.hass, row)
@@ -818,8 +801,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
         row["sources"][1]["future_binding"] = "second attribute"
         original = deepcopy(row)
         entry = self._entry([row])
-        result = await self._next(await self._open(entry), "datapoint_edit")
-        result = await self._submit(result, {"datapoint_id": row["datapoint_id"]})
+        result = await self._edit_row(entry, row["datapoint_id"])
         result = await self._submit(
             result,
             values
@@ -864,10 +846,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
         entry = self._entry([row])
         for secondary, extension in ((third, 2), (replacement, None)):
             with self.subTest(secondary=secondary.entity_id):
-                result = await self._next(await self._open(entry), "datapoint_edit")
-                result = await self._submit(
-                    result, {"datapoint_id": row["datapoint_id"]}
-                )
+                result = await self._edit_row(entry, row["datapoint_id"])
                 result = await self._submit(
                     result, self._values(secondary_entity=secondary.entity_id)
                 )
@@ -899,8 +878,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
         row = _datapoint_from_input(self.hass, self._values())
         row["sources"] = row["sources"] * 2
         entry = self._entry([row])
-        result = await self._next(await self._open(entry), "datapoint_edit")
-        result = await self._submit(result, {"datapoint_id": row["datapoint_id"]})
+        result = await self._edit_row(entry, row["datapoint_id"])
         self.assertEqual("datapoint_source_limit", result["reason"])
         self.assertEqual([row], entry.data["datapoints"])
 
@@ -989,8 +967,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
             "climate.renamed_source", state.state, dict(state.attributes)
         )
         entry = self._entry([row])
-        result = await self._next(await self._open(entry), "datapoint_edit")
-        result = await self._submit(result, {"datapoint_id": row["datapoint_id"]})
+        result = await self._edit_row(entry, row["datapoint_id"])
         result = await self._submit(
             result, defaults | {"name": "Renamed source", "confirm_equivalence": True}
         )
@@ -1086,8 +1063,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
             "kind": "future_quantity"
         }
         entry = self._entry([row])
-        result = await self._next(await self._open(entry), "datapoint_edit")
-        result = await self._submit(result, {"datapoint_id": row["datapoint_id"]})
+        result = await self._edit_row(entry, row["datapoint_id"])
         self.assertEqual("datapoint_not_supported", result["reason"])
         self.assertEqual([row], entry.data["datapoints"])
 

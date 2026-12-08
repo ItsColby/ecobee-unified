@@ -8,6 +8,7 @@ from typing import Any
 from uuid import uuid4
 
 import probatio
+from homeassistant.const import CONF_NAME
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.selector import TextSelector
@@ -24,7 +25,6 @@ from .const import (
     CONF_HOMEKIT_ENTITY,
     CONF_HOMEKIT_PRESET_ENTITY,
     CONF_HOMEKIT_TEMPERATURE_ENTITY,
-    CONF_NAME,
 )
 from .flow_common import (
     BOOLEAN_SELECTOR,

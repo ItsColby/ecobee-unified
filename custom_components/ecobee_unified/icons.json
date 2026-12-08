@@ -4,7 +4,6 @@
       "source_degraded": {
         "default": "mdi:source-branch-check",
         "state": {
-          "off": "mdi:source-branch-check",
           "on": "mdi:source-branch-alert"
         }
       }

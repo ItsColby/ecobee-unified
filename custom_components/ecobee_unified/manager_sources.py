@@ -153,24 +153,21 @@ class SourceReader:
         target_unit = homekit.attributes.get(
             ATTR_UNIT_OF_MEASUREMENT, self.hass.config.units.temperature_unit
         )
+        if source_unit is None:
+            return self._invalid_source(source)
         try:
-            if source_unit is None:
-                raise ValueError
             target_unit_enum = UnitOfTemperature(str(target_unit))
-        except TypeError, ValueError:
+        except ValueError:
             return self._invalid_source(source)
         value = finite_temperature(value, source_unit)
-        try:
-            converted = (
-                finite_temperature(
-                    TemperatureConverter.convert(value, source_unit, target_unit_enum),
-                    target_unit_enum,
-                )
-                if value is not None
-                else None
+        converted = (
+            None
+            if value is None
+            else finite_temperature(
+                TemperatureConverter.convert(value, source_unit, target_unit_enum),
+                target_unit_enum,
             )
-        except TypeError, ValueError, OverflowError:
-            converted = None
+        )
         return replace(source, state=str(converted) if converted is not None else None)
 
     def _raw_source(

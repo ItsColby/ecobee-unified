@@ -83,7 +83,6 @@ class SnapshotTests(unittest.TestCase):
     def test_every_standard_field_uses_primary_owner(self) -> None:
         homekit_attributes = {
             "current_temperature": 20.0,
-            "thermostat_temperature": 31.0,
             "current_humidity": 41.0,
             "humidity": 36.0,
             "min_humidity": 20.0,

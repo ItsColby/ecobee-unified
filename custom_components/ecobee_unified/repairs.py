@@ -5,7 +5,11 @@ from __future__ import annotations
 from typing import Any, cast
 
 import probatio
-from homeassistant.components.repairs import RepairsFlow, RepairsFlowResult
+from homeassistant.components.repairs import (
+    ConfirmRepairFlow,
+    RepairsFlow,
+    RepairsFlowResult,
+)
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 
@@ -14,18 +18,13 @@ from .issue_ids import silent_temperature_issue_id
 from .runtime import EcobeeUnifiedConfigEntry
 
 
-class ReloadSilentTemperatureSourceFlow(RepairsFlow):
+class ReloadSilentTemperatureSourceFlow(ConfirmRepairFlow):
     """Reload the HomeKit entry whose precise temperature stopped updating."""
 
     def __init__(self, source_entry_id: str, entry_id: str, mapping_id: str) -> None:
         self._source_entry_id = source_entry_id
         self._entry_id = entry_id
         self._mapping_id = mapping_id
-
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> RepairsFlowResult:
-        return await self.async_step_confirm()
 
     async def async_step_confirm(
         self, user_input: dict[str, Any] | None = None

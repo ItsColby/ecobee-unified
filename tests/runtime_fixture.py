@@ -111,12 +111,6 @@ def datapoint_source(
 class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
     """Provide native fixtures and stop the manager before Core and storage."""
 
-    def setUp(self) -> None:
-        self._temp = tempfile.TemporaryDirectory()
-
-    def tearDown(self) -> None:
-        self._temp.cleanup()
-
     def _capture_service(self, domain: str, *services: str) -> list[ServiceCall]:
         """Register recording handlers and return the list their calls fill."""
 
@@ -162,7 +156,8 @@ class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(datapoints._timer)
 
     async def asyncSetUp(self) -> None:
-        self.hass = HomeAssistant(self._temp.name)
+        self._temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.hass = HomeAssistant(self._temp)
         self.hass.config_entries = ConfigEntries(self.hass, {})
         # The entity registry load waits for config entries to be initialized.
         await self.hass.config_entries.async_initialize()

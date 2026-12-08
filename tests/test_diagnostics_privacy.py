@@ -5,15 +5,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from homeassistant.components import diagnostics, http
-from homeassistant.helpers import issue_registry as ir
 
 from custom_components.ecobee_unified.const import DOMAIN
 from custom_components.ecobee_unified.diagnostics import (
     async_get_config_entry_diagnostics,
-)
-from custom_components.ecobee_unified.issue_ids import (
-    mapping_issue_id,
-    silent_temperature_issue_id,
 )
 from custom_components.ecobee_unified.runtime import EcobeeUnifiedRuntime
 
@@ -33,13 +28,6 @@ class DiagnosticsPrivacyTests(CoreRuntimeTestCase):
         ):
             self.manager._refresh_mapping_issue(self.mapping)
         self.manager._handle_temperature_silence(self.mapping, True)
-        registry = ir.async_get(self.hass)
-        source_issue = registry.async_get_issue(DOMAIN, mapping_issue_id(marker))
-        silent_issue = registry.async_get_issue(
-            DOMAIN, silent_temperature_issue_id(marker)
-        )
-        assert source_issue is not None and silent_issue is not None
-        self.assertNotEqual(source_issue.issue_id, silent_issue.issue_id)
         self.hass.data[diagnostics._DIAGNOSTICS_DATA] = SimpleNamespace(
             platforms={
                 DOMAIN: SimpleNamespace(

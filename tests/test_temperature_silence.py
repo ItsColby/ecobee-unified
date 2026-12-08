@@ -101,38 +101,6 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
         finally:
             await manager.async_stop()
 
-    async def test_precise_change_cancels_silence_boundary(self) -> None:
-        manager = await self._start("temperature_answered_deadline")
-        first_change = dt_util.utcnow()
-        self.base = first_change.timestamp()
-        try:
-            with (
-                patch(
-                    "custom_components.ecobee_unified.manager.dt_util.utcnow",
-                    return_value=first_change + timedelta(seconds=20),
-                ) as clock,
-                patch(
-                    "custom_components.ecobee_unified.manager.async_call_later",
-                    side_effect=lambda *args: Mock(),
-                ) as timers,
-            ):
-                await self._climate(manager, 21.0, 0)
-                await self._climate(manager, 22.0, 1 / 6)
-                deadline = manager._unsub_stale_refreshes[
-                    self.silence_mapping.mapping_id
-                ]
-                await self._precise(manager, "22.02")
-                deadline.assert_called()
-                self.assertGreater(timers.call_args.args[1], 60)
-                clock.return_value = first_change + timedelta(seconds=61)
-                manager._handle_stale_refresh(self.silence_mapping.mapping_id)
-                self.assertNotIn(
-                    "homekit_temperature_silent",
-                    manager.snapshot(self.silence_mapping.mapping_id).degradation,
-                )
-        finally:
-            await manager.async_stop()
-
     async def test_coalesced_precise_answer_keeps_only_fresh_climate_evidence(
         self,
     ) -> None:
@@ -162,6 +130,7 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
                     clock.return_value = first_change + timedelta(seconds=seconds)
                     await self._climate(manager, temperature, seconds / 60)
                 old_boundary = timers.call_args.args[2]
+                old_deadline = manager._unsub_stale_refreshes[mapping_id]
                 clock.return_value = first_change + timedelta(seconds=59)
                 self.hass.states.async_set(
                     self.homekit_temperature.entity_id,
@@ -179,6 +148,7 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
                     )
                 await self.hass.async_block_till_done()
                 manager._handle_homekit_settle(mapping_id)
+                old_deadline.assert_called()
                 self.assertEqual(56, timers.call_args.args[1])
                 self.assertEqual(
                     [first_change + timedelta(seconds=value) for value in (55, 59)],

@@ -169,7 +169,6 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         entity = EcobeeSourceDegradedBinarySensor(self.manager, self.mapping)
 
         self.assertFalse(entity.is_on)
-        self.assertEqual([], entity.extra_state_attributes["reasons"])
         self.assertEqual([], entity.extra_state_attributes["problem_reasons"])
         self.assertEqual([], entity.extra_state_attributes["advisories"])
         self.assertEqual(
@@ -181,10 +180,6 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         await self.hass.async_block_till_done()
 
         self.assertTrue(entity.is_on)
-        self.assertIn(
-            "ecobee_vendor_context_unavailable",
-            entity.extra_state_attributes["reasons"],
-        )
         self.assertIn(
             "ecobee_vendor_context_unavailable",
             entity.extra_state_attributes["problem_reasons"],
@@ -2778,10 +2773,7 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
 
         problem = EcobeeSourceDegradedBinarySensor(self.manager, self.mapping)
         self.assertFalse(problem.is_on)
-        self.assertEqual(
-            ["homekit_preset_unknown"],
-            problem.extra_state_attributes["reasons"],
-        )
+        self.assertNotIn("reasons", problem.extra_state_attributes)
         self.assertEqual([], problem.extra_state_attributes["problem_reasons"])
         self.assertEqual(
             ["homekit_preset_unknown"],
@@ -2789,10 +2781,7 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         )
 
         entity = EcobeeUnifiedClimate(self.manager, self.mapping)
-        self.assertEqual(
-            ["homekit_preset_unknown"],
-            entity.extra_state_attributes["degradation"],
-        )
+        self.assertNotIn("degradation", entity.extra_state_attributes)
         self.assertEqual([], entity.extra_state_attributes["problem_reasons"])
         self.assertEqual(
             ["homekit_preset_unknown"],

@@ -11,10 +11,6 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.const import (
-    UnitOfDensity,
-    UnitOfRatio,
-)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -36,6 +32,7 @@ from .models import (
     mapping_sensor_suffixes,
 )
 from .runtime import EcobeeUnifiedConfigEntry
+from .source_contracts import AIR_QUALITY_SENSOR_CONTRACTS
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,23 +71,24 @@ PROJECTIONS = {
     SUFFIX_AIR_QUALITY_INDEX: Projection(
         SUFFIX_AIR_QUALITY_INDEX,
         lambda snapshot: snapshot.air_quality_index,
-        SensorDeviceClass.AQI,
-        state_class=SensorStateClass.MEASUREMENT,
+        AIR_QUALITY_SENSOR_CONTRACTS["aqi"].device_class,
+        AIR_QUALITY_SENSOR_CONTRACTS["aqi"].unit,
+        SensorStateClass.MEASUREMENT,
         enabled_default=False,
     ),
     SUFFIX_CO2: Projection(
         SUFFIX_CO2,
         lambda snapshot: snapshot.co2,
-        SensorDeviceClass.CO2,
-        UnitOfRatio.PARTS_PER_MILLION,
+        AIR_QUALITY_SENSOR_CONTRACTS["co2"].device_class,
+        AIR_QUALITY_SENSOR_CONTRACTS["co2"].unit,
         SensorStateClass.MEASUREMENT,
         enabled_default=False,
     ),
     SUFFIX_VOC: Projection(
         SUFFIX_VOC,
         lambda snapshot: snapshot.voc,
-        SensorDeviceClass.VOLATILE_ORGANIC_COMPOUNDS,
-        UnitOfDensity.MICROGRAMS_PER_CUBIC_METER,
+        AIR_QUALITY_SENSOR_CONTRACTS["voc"].device_class,
+        AIR_QUALITY_SENSOR_CONTRACTS["voc"].unit,
         SensorStateClass.MEASUREMENT,
         enabled_default=False,
     ),

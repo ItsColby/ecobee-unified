@@ -89,17 +89,13 @@ Target a **Unified climate**. Household schedules and automations stay in Home A
 | Change occupancy features | `ecobee_unified.set_occupancy_modes` | Boolean `auto_away`, `follow_me`, or both. Omitted policies stay untouched. |
 | Change comfort-profile participation | `ecobee_unified.set_sensors_used_in_climate` | `device_ids`, plus `preset_mode` when the current Ecobee climate mode is not the intended profile or cannot be read |
 
-A vacation name must have 1–12 characters after trimming. Unified leaves
-duplicate handling to Ecobee. Use the Ecobee writer's temperature unit and
-bounds, with heat at or below cool. Pair each `YYYY-MM-DD` date with an `HH:MM:SS`
-time. Place the end after the start when supplying both. Ecobee handles omitted
-endpoints and interprets times as sent. Fan mode is `auto` (default) or `on`.
-Minimum fan time accepts whole minutes from 0 to 60 (default 0).
+Unified leaves duplicate vacation-name handling to Ecobee. Use the Ecobee
+writer's temperature unit and bounds, with heat at or below cool. Ecobee
+handles omitted endpoints and interprets times as sent. The action editor shows
+each field's limits and defaults.
 
-Choose 1–32 distinct device IDs from the mapped climate's Ecobee config entry.
-Verify their thermostat association yourself. A supplied `preset_mode` must have
-1–64 characters after trimming. Unified normalizes `Home`, `Away`, and `Sleep`
-and forwards other names.
+Verify the chosen devices' thermostat association yourself. Unified normalizes
+`Home`, `Away`, and `Sleep` preset names and forwards other names.
 
 For display messages, target the **Unified notification entity** with
 `notify.send_message`. Send nonblank text. Titles are ignored, and success

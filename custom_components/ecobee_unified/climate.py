@@ -104,10 +104,7 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
     @override
     def hvac_mode(self) -> HVACMode | None:
         value = self._snapshot.hvac_mode
-        try:
-            return HVACMode(value) if value else None
-        except ValueError:
-            return None
+        return HVACMode(value) if value else None
 
     @property
     @override
@@ -124,10 +121,7 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
     @override
     def hvac_action(self) -> HVACAction | None:
         value = self._snapshot.hvac_action
-        try:
-            return HVACAction(value) if value else None
-        except ValueError:
-            return None
+        return HVACAction(value) if value else None
 
     @property
     @override
@@ -301,8 +295,7 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
         if low is not None and high is not None and low > high:
             raise_validation("invalid_temperature_range")
         if "hvac_mode" in kwargs:
-            mode = kwargs["hvac_mode"]
-            mode_value = mode.value if isinstance(mode, HVACMode) else str(mode)
+            mode_value = kwargs["hvac_mode"].value
             if mode_value not in self._snapshot.hvac_modes:
                 raise_validation("unsupported_hvac_mode")
             expected["hvac_mode"] = mode_value

@@ -143,7 +143,3 @@ def _snapshot(target: float):
             health=SourceHealth.HEALTHY,
         ),
     )
-
-
-if __name__ == "__main__":
-    unittest.main()

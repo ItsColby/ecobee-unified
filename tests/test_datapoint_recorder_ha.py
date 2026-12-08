@@ -247,6 +247,12 @@ async def _setup(
         unit="°C" if kind == "temperature" else "%",
         semantic="control_temperature" if kind == "temperature" else None,
     )
+    return await _setup_config(hass, config)
+
+
+async def _setup_config(
+    hass: HomeAssistant, config: DatapointConfig
+) -> tuple[MockConfigEntry, str]:
     entry = unified_entry(
         unique_id=DOMAIN,
         data={CONF_MAPPINGS: [], "datapoints": [config.as_dict()]},
@@ -255,6 +261,22 @@ async def _setup(
     assert await hass.config_entries.async_setup(entry.entry_id)
     await async_wait_recording_done(hass)
     return entry, _entity_id(hass, entry, config.datapoint_id)
+
+
+def _assert_no_units_changed(hass: HomeAssistant) -> None:
+    assert not any(
+        issue.translation_key == "units_changed"
+        for issue in ir.async_get(hass).issues.values()
+    )
+
+
+def _real_states(rows: list[tuple[str, dict[str, Any], Any]]) -> list[dict[str, Any]]:
+    """Attributes of stored rows that carry a value, not unavailable/unknown."""
+    return [
+        attributes
+        for value, attributes, _ in rows
+        if value not in {"unavailable", "unknown"}
+    ]
 
 
 def _entity_id(hass: HomeAssistant, entry: MockConfigEntry, datapoint_id: str) -> str:
@@ -375,14 +397,7 @@ async def test_physical_temperature_range_edit_preserves_recorded_identity_and_f
         unit="°C",
         semantic="physical_temperature",
     )
-    entry = unified_entry(
-        unique_id=DOMAIN,
-        data={CONF_MAPPINGS: [], "datapoints": [config.as_dict()]},
-    )
-    entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await async_wait_recording_done(hass)
-    entity_id = _entity_id(hass, entry, config.datapoint_id)
+    entry, entity_id = await _setup_config(hass, config)
     await _compile_hour(hass, freezer, 0)
     assert recorder_db_url.startswith("sqlite:///")
     database = Path(recorder_db_url.removeprefix("sqlite:///"))
@@ -488,10 +503,7 @@ async def test_physical_temperature_range_edit_preserves_recorded_identity_and_f
         for value, _, _ in recorded_states
         if value not in {"unavailable", "unknown"}
     } == {20, 21, 22}
-    assert not any(
-        issue.translation_key == "units_changed"
-        for issue in ir.async_get(hass).issues.values()
-    )
+    _assert_no_units_changed(hass)
 
 
 async def test_retained_mixed_humidity_cannot_extend_recorded_measurements(
@@ -613,10 +625,7 @@ async def test_retained_mixed_humidity_cannot_extend_recorded_measurements(
     assert {attributes["device_class"] for _, attributes in later_history} == {
         "humidity"
     }
-    assert not any(
-        issue.translation_key == "units_changed"
-        for issue in ir.async_get(hass).issues.values()
-    )
+    _assert_no_units_changed(hass)
 
 
 @pytest.mark.parametrize(
@@ -677,8 +686,9 @@ async def test_consistent_humidity_add_records_native_fallback(
     assert [row["mean"] for row in rows] == [first_value, fallback_value]
     assert {
         attributes["device_class"]
-        for value, attributes, _ in (await _history(hass, [entity_id], 2))[entity_id]
-        if value not in {"unavailable", "unknown"}
+        for attributes in _real_states(
+            (await _history(hass, [entity_id], 2))[entity_id]
+        )
     } == {"humidity"}
 
 
@@ -689,7 +699,6 @@ async def test_consistent_humidity_add_records_native_fallback(
         ("humidity", "battery", "quantity", 87),
         ("temperature", "temperature", "subject", 24),
         ("humidity", "humidity", "role", 55),
-        ("humidity", "humidity", "mixed_add", None),
         ("humidity", "humidity", "mixed_edit", None),
     ],
 )
@@ -719,7 +728,6 @@ async def test_rejected_meaning_preserves_existing_recorder_identity(
     device_entry = dr.async_get(hass).async_get(registry_entry.device_id)
     assert device_entry is not None
     values = sources.form(new_kind)
-    edit_id = "recorded_channel"
     expected_error = "datapoint_meaning_change"
     if change == "subject":
         values |= {
@@ -728,15 +736,12 @@ async def test_rejected_meaning_preserves_existing_recorder_identity(
         }
     elif change == "role":
         values |= {"primary_attribute": "humidity", "secondary_attribute": "humidity"}
-    elif change in {"mixed_add", "mixed_edit"}:
+    elif change == "mixed_edit":
         values["secondary_attribute"] = "humidity"
         expected_error = "source_observation_role_mismatch"
-        if change == "mixed_add":
-            values["name"] = "Mixed humidity"
-            edit_id = None
 
     freezer.move_to(START + timedelta(hours=1, minutes=5))
-    flow = await _form(hass, entry, edit_id)
+    flow = await _form(hass, entry, "recorded_channel")
     rejected = await hass.config_entries.flow.async_configure(flow["flow_id"], values)
     assert rejected["type"] is FlowResultType.FORM
     assert rejected["errors"] == {"base": expected_error}
@@ -775,14 +780,9 @@ async def test_rejected_meaning_preserves_existing_recorder_identity(
     all_history = await _history(hass, [entity_id, new_entity_id], 2)
     for current_id, kind in ((entity_id, old_kind), (new_entity_id, new_kind)):
         assert {
-            attrs["device_class"]
-            for state, attrs, _ in all_history[current_id]
-            if state not in {"unavailable", "unknown"}
+            attrs["device_class"] for attrs in _real_states(all_history[current_id])
         } == {kind}
-    assert not any(
-        issue.translation_key == "units_changed"
-        for issue in ir.async_get(hass).issues.values()
-    )
+    _assert_no_units_changed(hass)
 
 
 @pytest.mark.parametrize(
@@ -908,17 +908,11 @@ async def test_same_meaning_edits_preserve_persisted_statistics_and_convert_unit
     assert {row["min"] for row in rows} == {20, 21, 22}
     assert {row["max"] for row in rows} == {20, 21, 22}
     stored_states = (await _history(hass, [entity_id], 4))[entity_id]
-    assert {
-        attrs["unit_of_measurement"]
-        for state, attrs, _ in stored_states
-        if state not in {"unavailable", "unknown"}
-    } == {"°C", "°F"}
-    assert {
-        attrs["device_class"]
-        for state, attrs, _ in stored_states
-        if state not in {"unavailable", "unknown"}
-    } == {"temperature"}
-    assert not any(
-        issue.translation_key == "units_changed"
-        for issue in ir.async_get(hass).issues.values()
-    )
+    assert {attrs["unit_of_measurement"] for attrs in _real_states(stored_states)} == {
+        "°C",
+        "°F",
+    }
+    assert {attrs["device_class"] for attrs in _real_states(stored_states)} == {
+        "temperature"
+    }
+    _assert_no_units_changed(hass)

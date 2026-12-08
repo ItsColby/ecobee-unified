@@ -222,8 +222,12 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
                 self._assert_stopped(self.manager)
                 await entry.runtime_data.datapoints.async_stop()
 
-    async def test_cancel_after_platform_load_then_retry(self) -> None:
-        """Entry cancellation releases ownership and retries after global setup."""
+    async def _cancel_gated_sensor_setup(self, gate, *, cold: bool):
+        """Cancel an entry setup held at the sensor platform; return its old state.
+
+        `gate(pending, release, sensor_task)` returns the patch context that
+        holds sensor setup (`sensor_task` is a one-item list the gate fills).
+        """
         entry = unified_entry(
             title="Ecobee Unified",
             unique_id=DOMAIN,
@@ -232,21 +236,15 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
         entry.add_to_hass(self.hass)
         pending = asyncio.Event()
         release = asyncio.Event()
-        selected = set()
-        forward = self._sensor_last_forward(selected)
-        sensor_task = None
-
-        async def sensor_setup(*_args) -> None:
-            nonlocal sensor_task
-            sensor_task = asyncio.current_task()
-            pending.set()
-            await release.wait()
-
+        selected: set[str] = set()
+        sensor_task: list[asyncio.Task] = []
         with (
             patch.object(
-                self.hass.config_entries, "async_forward_entry_setups", forward
+                self.hass.config_entries,
+                "async_forward_entry_setups",
+                self._sensor_last_forward(selected),
             ),
-            patch("homeassistant.components.sensor.async_setup_entry", sensor_setup),
+            gate(pending, release, sensor_task),
         ):
             setup = asyncio.create_task(
                 self.hass.config_entries.async_setup(entry.entry_id)
@@ -254,7 +252,13 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
             try:
                 await asyncio.wait_for(pending.wait(), 10)
                 self.assertIn("sensor", selected)
-                self.assertTrue(selected <= self.hass.config.components)
+                if cold:
+                    self.assertNotIn("sensor", self.hass.config.components)
+                    self.assertTrue(
+                        selected - {"sensor"} <= self.hass.config.components
+                    )
+                else:
+                    self.assertTrue(selected <= self.hass.config.components)
                 old_manager = entry.runtime_data.manager
                 self.manager = old_manager
                 old_platforms, old_entities = self._entry_platforms_and_entities(entry)
@@ -262,10 +266,36 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
                 self.assertTrue(old_entities)
                 self.assertTrue(all(self.hass.states.get(key) for key in old_entities))
                 await self._cancel_setup_and_assert_cleanup(
-                    entry, setup, sensor_task, old_manager, old_platforms, old_entities
+                    entry,
+                    setup,
+                    sensor_task[0],
+                    old_manager,
+                    old_platforms,
+                    old_entities,
                 )
             finally:
                 await self._release_setup(entry, setup, release)
+        return entry, old_manager, old_platforms, old_entities
+
+    async def test_cancel_after_platform_load_then_retry(self) -> None:
+        """Entry cancellation releases ownership and retries after global setup."""
+
+        def gate(pending, release, sensor_task):
+            async def sensor_setup(*_args) -> None:
+                sensor_task.append(asyncio.current_task())
+                pending.set()
+                await release.wait()
+
+            return patch(
+                "homeassistant.components.sensor.async_setup_entry", sensor_setup
+            )
+
+        (
+            entry,
+            old_manager,
+            _old_platforms,
+            old_entities,
+        ) = await self._cancel_gated_sensor_setup(gate, cold=False)
 
         self.assertTrue(
             await asyncio.wait_for(
@@ -298,53 +328,24 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
 
     async def test_cancel_cold_global_setup_releases_entry_ownership(self) -> None:
         """Pinned Core retains a cancelled global future; entry cleanup still holds."""
-        entry = unified_entry(
-            title="Ecobee Unified",
-            unique_id=DOMAIN,
-            data={CONF_MAPPINGS: [self.mapping.as_dict()]},
-        )
-        entry.add_to_hass(self.hass)
-        pending = asyncio.Event()
-        release = asyncio.Event()
-        selected = set()
         native_deps_reqs = ha_setup.async_process_deps_reqs
-        sensor_task = None
 
-        forward = self._sensor_last_forward(selected)
+        def gate(pending, release, sensor_task):
+            async def deps_reqs(hass, config, integration) -> None:
+                if integration.domain == "sensor":
+                    sensor_task.append(asyncio.current_task())
+                    pending.set()
+                    await release.wait()
+                await native_deps_reqs(hass, config, integration)
 
-        async def deps_reqs(hass, config, integration) -> None:
-            nonlocal sensor_task
-            if integration.domain == "sensor":
-                sensor_task = asyncio.current_task()
-                pending.set()
-                await release.wait()
-            await native_deps_reqs(hass, config, integration)
+            return patch("homeassistant.setup.async_process_deps_reqs", deps_reqs)
 
-        with (
-            patch.object(
-                self.hass.config_entries, "async_forward_entry_setups", forward
-            ),
-            patch("homeassistant.setup.async_process_deps_reqs", deps_reqs),
-        ):
-            setup = asyncio.create_task(
-                self.hass.config_entries.async_setup(entry.entry_id)
-            )
-            try:
-                await asyncio.wait_for(pending.wait(), 10)
-                self.assertIn("sensor", selected)
-                self.assertNotIn("sensor", self.hass.config.components)
-                self.assertTrue(selected - {"sensor"} <= self.hass.config.components)
-                old_manager = entry.runtime_data.manager
-                self.manager = old_manager
-                old_platforms, old_entities = self._entry_platforms_and_entities(entry)
-                self.assertIn("climate", old_platforms)
-                self.assertTrue(old_entities)
-                self.assertTrue(all(self.hass.states.get(key) for key in old_entities))
-                await self._cancel_setup_and_assert_cleanup(
-                    entry, setup, sensor_task, old_manager, old_platforms, old_entities
-                )
-            finally:
-                await self._release_setup(entry, setup, release)
+        (
+            entry,
+            old_manager,
+            old_platforms,
+            old_entities,
+        ) = await self._cancel_gated_sensor_setup(gate, cold=True)
 
         # Both patches are removed: exercise Core's cached failure and the
         # integration's ordinary concurrent forwarding on the failed retry.

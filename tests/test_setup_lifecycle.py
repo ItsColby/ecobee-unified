@@ -178,7 +178,7 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
                     await asyncio.wait_for(
                         entry.runtime_data.manager._stopped.wait(), 10
                     )
-                    self._assert_datapoints_stopped(entry)
+                    self._assert_datapoints_stopped(entry.runtime_data.datapoints)
                     if phase == "cancel":
                         lifecycle.cancel()
                         with self.assertRaises(asyncio.CancelledError):
@@ -188,7 +188,7 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
                         self.assertFalse(await lifecycle)
                 return
             await asyncio.wait_for(entry.runtime_data.manager._stopped.wait(), 10)
-            self._assert_datapoints_stopped(entry)
+            self._assert_datapoints_stopped(entry.runtime_data.datapoints)
             lifecycle.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await lifecycle
@@ -199,14 +199,6 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
             self.manager = entry.runtime_data.manager
             if entry.runtime_data.datapoints is not None:
                 await entry.runtime_data.datapoints.async_stop()
-
-    def _assert_datapoints_stopped(self, entry: MockConfigEntry) -> None:
-        datapoints = entry.runtime_data.datapoints
-        assert datapoints is not None
-        self.assertFalse(datapoints._running)
-        self.assertFalse(datapoints._unsub)
-        self.assertFalse(datapoints._state_unsub)
-        self.assertIsNone(datapoints._timer)
 
     async def test_datapoint_stop_error_still_closes_mapping_admission(self) -> None:
         """A failing datapoint cleanup cannot leave the mapping manager active."""

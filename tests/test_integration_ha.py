@@ -17,6 +17,7 @@ import yaml
 from homeassistant import config_entries
 from homeassistant.components.climate import ClimateEntity
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import (
@@ -45,7 +46,6 @@ from custom_components.ecobee_unified.const import (
     CONF_HOMEKIT_ENTITY,
     CONF_MAPPING_ID,
     CONF_MAPPINGS,
-    CONF_NAME,
     DOMAIN,
     SIGNAL_SNAPSHOT_UPDATED,
 )

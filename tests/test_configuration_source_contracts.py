@@ -11,7 +11,7 @@ from unittest.mock import patch
 import probatio
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.config_entries import SOURCE_USER
-from homeassistant.const import UnitOfDensity, UnitOfRatio
+from homeassistant.const import CONF_NAME, UnitOfDensity, UnitOfRatio
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
@@ -39,7 +39,6 @@ from custom_components.ecobee_unified.const import (
     CONF_HOMEKIT_TEMPERATURE_ENTITY,
     CONF_MAPPING_ID,
     CONF_MAPPINGS,
-    CONF_NAME,
     CONF_RELOAD_SILENT_TEMPERATURE_SOURCE,
     DOMAIN,
     HOMEKIT_PAIR_SETTLE_SECONDS,

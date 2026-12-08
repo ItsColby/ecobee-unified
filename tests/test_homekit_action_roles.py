@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import probatio
 from homeassistant.components.climate.const import ClimateEntityFeature
-from homeassistant.const import EntityCategory
+from homeassistant.const import CONF_NAME, EntityCategory
 from homeassistant.core import ServiceCall
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
@@ -24,7 +24,6 @@ from custom_components.ecobee_unified.const import (
     CONF_HOMEKIT_CLEAR_HOLD_ENTITY,
     CONF_HOMEKIT_ENTITY,
     CONF_HOMEKIT_PRESET_ENTITY,
-    CONF_NAME,
     DOMAIN,
 )
 from custom_components.ecobee_unified.issue_ids import mapping_issue_id

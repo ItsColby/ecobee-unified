@@ -14,10 +14,13 @@ from homeassistant.const import ATTR_DEVICE_CLASS, ATTR_UNIT_OF_MEASUREMENT
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.ecobee_unified.config_flow import EcobeeUnifiedConfigFlow
-from custom_components.ecobee_unified.const import DOMAIN
+from custom_components.ecobee_unified.const import CONF_MAPPINGS, DOMAIN
+from custom_components.ecobee_unified.datapoints import DatapointManager
+from custom_components.ecobee_unified.issue_ids import mapping_issue_id
 from custom_components.ecobee_unified.manager import MappingManager
 from custom_components.ecobee_unified.models import MappingConfig
 
@@ -151,6 +154,13 @@ class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertFalse(getattr(manager, name), name)
 
+    def _assert_datapoints_stopped(self, datapoints: DatapointManager | None) -> None:
+        assert datapoints is not None
+        self.assertFalse(datapoints._running)
+        self.assertFalse(datapoints._unsub)
+        self.assertFalse(datapoints._state_unsub)
+        self.assertIsNone(datapoints._timer)
+
     async def asyncSetUp(self) -> None:
         self.hass = HomeAssistant(self._temp.name)
         self.hass.config_entries = ConfigEntries(self.hass, {})
@@ -254,6 +264,21 @@ class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
         )
         self.manager = MappingManager(self.hass, "entry_a", (self.mapping,), {})
         await self.manager.async_start()
+
+    def _add_mapping_entry(self) -> MockConfigEntry:
+        """Add the current-schema entry holding the fixture mapping."""
+        entry = unified_entry(
+            title="Ecobee Unified",
+            unique_id=DOMAIN,
+            data={CONF_MAPPINGS: [self.mapping.as_dict()]},
+        )
+        entry.add_to_hass(self.hass)
+        return entry
+
+    def _mapping_issue(self, mapping_id: str = "mapping_a") -> ir.IssueEntry | None:
+        return ir.async_get(self.hass).async_get_issue(
+            DOMAIN, mapping_issue_id(mapping_id)
+        )
 
     async def asyncTearDown(self) -> None:
         await self.manager.async_stop()

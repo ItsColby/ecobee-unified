@@ -9,6 +9,7 @@ from typing import Any
 import probatio
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
+from homeassistant.const import CONF_NAME
 from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
@@ -30,7 +31,6 @@ from .const import (
     CONF_HOMEKIT_PRESET_ENTITY,
     CONF_MAPPING_ID,
     CONF_MAPPINGS,
-    CONF_NAME,
     CONF_READ_POLICIES,
     CONF_RELOAD_SILENT_TEMPERATURE_SOURCE,
     DEFAULT_CONFIRMATION_SECONDS,

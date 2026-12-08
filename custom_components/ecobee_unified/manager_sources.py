@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from typing import Literal
@@ -370,42 +370,50 @@ class SourceReader:
     ) -> list[str]:
         registry = er.async_get(self.hass)
         invalid: list[str] = []
-        optional_sources = (
+        hass = self.hass
+
+        def air_quality(name: str) -> Callable[[str], bool]:
+            contract = AIR_QUALITY_SENSOR_CONTRACTS[name]
+            return lambda ref: sensor_contract_valid(hass, ref, contract)
+
+        optional_sources: tuple[
+            tuple[str, str | None, str | None, Callable[[str], bool] | None], ...
+        ] = (
             (
                 "HomeKit preset",
                 mapping.homekit_preset_entity,
                 homekit_device_id,
-                None,
+                lambda ref: homekit_action_contract_valid(hass, ref, "preset"),
             ),
             (
                 "HomeKit clear hold",
                 mapping.homekit_clear_hold_entity,
                 homekit_device_id,
-                None,
+                lambda ref: homekit_action_contract_valid(hass, ref, "clear_hold"),
             ),
             (
                 "HomeKit temperature",
                 mapping.homekit_temperature_entity,
                 homekit_device_id,
-                None,
+                lambda ref: temperature_source_unit(hass, ref) is not None,
             ),
             (
                 "Ecobee air quality",
                 mapping.ecobee_aqi_entity,
                 ecobee_device_id,
-                "aqi",
+                air_quality("aqi"),
             ),
             (
                 "Ecobee carbon dioxide",
                 mapping.ecobee_co2_entity,
                 ecobee_device_id,
-                "co2",
+                air_quality("co2"),
             ),
             (
                 "Ecobee volatile organic compounds",
                 mapping.ecobee_voc_entity,
                 ecobee_device_id,
-                "voc",
+                air_quality("voc"),
             ),
             (
                 "Ecobee notification",
@@ -414,7 +422,7 @@ class SourceReader:
                 None,
             ),
         )
-        for label, reference, required_device_id, contract_name in optional_sources:
+        for label, reference, required_device_id, valid in optional_sources:
             if not reference:
                 continue
             entry = registry.async_get(reference)
@@ -426,31 +434,6 @@ class SourceReader:
                 required_device_id is not None and entry.device_id != required_device_id
             ):
                 invalid.append(f"{label} association")
-            elif (
-                (
-                    label == "HomeKit temperature"
-                    and temperature_source_unit(self.hass, reference) is None
-                )
-                or (
-                    label == "HomeKit preset"
-                    and not homekit_action_contract_valid(
-                        self.hass, reference, "preset"
-                    )
-                )
-                or (
-                    label == "HomeKit clear hold"
-                    and not homekit_action_contract_valid(
-                        self.hass, reference, "clear_hold"
-                    )
-                )
-                or (
-                    contract_name is not None
-                    and not sensor_contract_valid(
-                        self.hass,
-                        reference,
-                        AIR_QUALITY_SENSOR_CONTRACTS[contract_name],
-                    )
-                )
-            ):
+            elif valid is not None and not valid(reference):
                 invalid.append(label)
         return invalid

@@ -684,7 +684,3 @@ class SnapshotTests(unittest.TestCase):
                         "homekit_preset_unknown",
                         degradation_problem_reasons(snapshot),
                     )
-
-
-if __name__ == "__main__":
-    unittest.main()

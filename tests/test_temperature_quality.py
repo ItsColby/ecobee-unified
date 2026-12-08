@@ -133,7 +133,3 @@ class TemperatureSilenceTests(unittest.TestCase):
         silence.climate_changed(None, START + timedelta(minutes=20))
         self.assertFalse(silence.silent(None, START, LATER))
         self.assertFalse(silence.silent(IDENTITY, START, LATER))
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -3,10 +3,6 @@ name = "ecobee-unified"
 version = "0.0.0"
 requires-python = ">=3.14.2"
 
-[tool.ruff]
-target-version = "py314"
-line-length = 88
-
 [tool.ruff.lint]
 extend-select = [
   "A001",
@@ -77,8 +73,6 @@ addopts = "-p no:respx"
 python_version = "3.14"
 strict = true
 files = ["custom_components/ecobee_unified"]
-warn_unused_configs = true
-show_error_codes = true
 
 [dependency-groups]
 dev = ["pre-commit==4.6.2"]

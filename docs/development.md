@@ -60,8 +60,7 @@ to scan Git history with [the configured rules](../.gitleaks.toml).
 ## Maintain the support contract
 
 Before adopting a new Core and harness pair, [review the upstream change](upstream-contracts.md#reviewing-an-upstream-change).
-Manually update the Python pins together, align the [`hacs.json`](../hacs.json)
-minimum and README requirement with the Core pin, and [validate](#work-on-one-change).
+Manually update the Python pins together, then [validate](#work-on-one-change).
 The [auto-merge workflow](../.github/workflows/dependabot-auto-merge.yaml) handles
 Dependabot's Actions and pre-commit changes.
 Record upstream findings and validation results with the exact commit in its

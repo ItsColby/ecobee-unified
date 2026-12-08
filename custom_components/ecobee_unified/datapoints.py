@@ -30,7 +30,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import DOMAIN
-from .models import ABSOLUTE_ZERO, UNAVAILABLE_STATES
+from .models import ABSOLUTE_ZERO, UNAVAILABLE_STATES, finite_number
 from .source_contracts import climate_temperature_unit, homekit_action_contract_valid
 
 type DatapointKind = Literal[
@@ -53,7 +53,6 @@ BINARY_KINDS = frozenset({"occupancy", "motion"})
 _PLATFORMS = frozenset(
     {"homekit_controller", "ecobee", "beestat_statistics", "battery_notes"}
 )
-_TEMPERATURE_UNITS = frozenset({"°C", "°F", "K"})
 _DURATION_SECONDS = {"s": 1, "min": 60, "h": 3600, "d": 86400}
 _TEXT_LIMIT = 255
 _ECOBEE_MANUFACTURERS = frozenset({"ecobee", "ecobee inc", "ecobee inc."})
@@ -271,7 +270,7 @@ def _temperature_endpoint_equal(value: float, bound: float, unit: str) -> bool:
 
 def _validate_output_unit(config: DatapointConfig) -> None:
     if config.kind == "temperature":
-        if config.unit not in _TEMPERATURE_UNITS:
+        if config.unit not in ABSOLUTE_ZERO:
             raise ValueError("invalid_temperature_unit")
         if config.semantic not in {"control_temperature", "physical_temperature"}:
             raise ValueError("temperature_semantic_required")
@@ -780,7 +779,7 @@ def _assert_unit(binding: SourceBinding, native: Any) -> str | None:
 
 def _validate_unit(config: DatapointConfig, unit: str | None) -> None:
     allowed = (
-        _TEMPERATURE_UNITS
+        ABSOLUTE_ZERO
         if config.kind == "temperature"
         else _DURATION_SECONDS
         if config.kind == "duration"
@@ -881,13 +880,8 @@ def _membership(raw: Any) -> tuple[str, ...]:
 def _finite_number(
     raw: Any, reason: str, *, error_type: type[Exception] = ValueError
 ) -> float:
-    if isinstance(raw, bool):
-        raise error_type(reason)
-    try:
-        number = float(raw)
-    except (TypeError, ValueError, OverflowError) as err:
-        raise error_type(reason) from err
-    if not isfinite(number):
+    number = finite_number(raw, allow_text=True)
+    if number is None:
         raise error_type(reason)
     return number
 
@@ -1037,7 +1031,6 @@ class DatapointManager:
                 or (entry.platform == DOMAIN and entry.config_entry_id == self.entry_id)
             )
             for entity_id in affected
-            if entity_id is not None
         ):
             self._subscribe()
             self._refresh()

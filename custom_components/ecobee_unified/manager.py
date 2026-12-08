@@ -156,19 +156,16 @@ class MappingManager(CommandRunner):
         if self._unsub_device_registry:
             self._unsub_device_registry()
             self._unsub_device_registry = None
-        for unsubscribe in self._unsub_timeouts.values():
-            unsubscribe()
-        self._unsub_timeouts.clear()
-        for unsubscribe in self._unsub_stale_refreshes.values():
-            unsubscribe()
-        self._unsub_stale_refreshes.clear()
-        for unsubscribe in self._unsub_homekit_settles.values():
-            unsubscribe()
-        self._unsub_homekit_settles.clear()
+        for callbacks in (
+            self._unsub_timeouts,
+            self._unsub_stale_refreshes,
+            self._unsub_homekit_settles,
+            self._unsub_temperature_mismatches,
+        ):
+            for unsubscribe in callbacks.values():
+                unsubscribe()
+            callbacks.clear()
         self._homekit_settle_report_times.clear()
-        for unsubscribe in self._unsub_temperature_mismatches.values():
-            unsubscribe()
-        self._unsub_temperature_mismatches.clear()
         self._temperature_mismatch_candidates.clear()
         self._temperature_recovery.clear()
         self._temperature_silence.clear()
@@ -698,12 +695,7 @@ class MappingManager(CommandRunner):
                 or (now - last_reload).total_seconds()
                 >= SILENT_TEMPERATURE_RELOAD_COOLDOWN_SECONDS
             ):
-                self._temperature_reload_tasks[source_entry_id] = (
-                    self.hass.async_create_task(
-                        self._async_reload_temperature_source(mapping, source_entry_id),
-                        eager_start=False,
-                    )
-                )
+                self._start_temperature_reload(mapping, source_entry_id)
         ir.async_create_issue(
             self.hass,
             DOMAIN,
@@ -785,12 +777,18 @@ class MappingManager(CommandRunner):
         if task is None:
             if self._source_has_commands(source_entry_id):
                 return "source_busy"
-            task = self.hass.async_create_task(
-                self._async_reload_temperature_source(mapping, source_entry_id),
-                eager_start=False,
-            )
-            self._temperature_reload_tasks[source_entry_id] = task
+            task = self._start_temperature_reload(mapping, source_entry_id)
         return await shield(task)
+
+    def _start_temperature_reload(
+        self, mapping: MappingConfig, source_entry_id: str
+    ) -> Task[str]:
+        task = self.hass.async_create_task(
+            self._async_reload_temperature_source(mapping, source_entry_id),
+            eager_start=False,
+        )
+        self._temperature_reload_tasks[source_entry_id] = task
+        return task
 
     async def _async_reload_temperature_source(
         self, mapping: MappingConfig, source_entry_id: str

@@ -142,7 +142,7 @@ class SchemaTests(unittest.TestCase):
             ):
                 _validate_timing_options(timings | {field: value})
 
-    def test_vacation_service_schema_rejects_fractional_fan_runtime(self) -> None:
+    def test_vacation_service_schema_rejects_invalid_inputs(self) -> None:
         schema = probatio.Schema(CREATE_VACATION_SCHEMA)
         payload = {
             "vacation_name": "Trip",
@@ -150,8 +150,18 @@ class SchemaTests(unittest.TestCase):
             "heat_temp": 58,
         }
         self.assertEqual(2, schema(payload | {"fan_min_on_time": 2})["fan_min_on_time"])
-        with self.assertRaises(probatio.Invalid):
-            schema(payload | {"fan_min_on_time": 2.5})
+        for change in (
+            {"fan_min_on_time": 2.5},
+            {"fan_min_on_time": 61},
+            {"fan_mode": "low"},
+            {"vacation_name": "  "},
+            {"vacation_name": "x" * 13},
+            {"start_date": "2026-09-01"},
+            {"start_date": "2026-02-30", "start_time": "08:00:00"},
+            {"end_date": "2026-09-01", "end_time": "08:00"},
+        ):
+            with self.subTest(change=change), self.assertRaises(probatio.Invalid):
+                schema(payload | change)
 
 
 class RuntimeCoreApiTests(CoreRuntimeTestCase):
@@ -3030,7 +3040,6 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         assert self.ecobee.device_id is not None
 
         invalid_calls = (
-            (entity.async_create_vacation("", 28.0, 15.0), "invalid_vacation_name"),
             (
                 entity.async_create_vacation("Trip", float("nan"), 15.0),
                 "invalid_vacation_temperature",
@@ -3052,48 +3061,7 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
                 "invalid_vacation_period",
             ),
             (
-                entity.async_create_vacation(
-                    "Trip", 28.0, 15.0, "2026-02-30", "08:00:00"
-                ),
-                "invalid_vacation_period",
-            ),
-            (
-                entity.async_create_vacation(
-                    "Trip", 28.0, 15.0, "2026-9-01", "08:00:00"
-                ),
-                "invalid_vacation_period",
-            ),
-            (
-                entity.async_create_vacation(
-                    "Trip", 28.0, 15.0, "2026-W01-1", "08:00:00"
-                ),
-                "invalid_vacation_period",
-            ),
-            (
-                entity.async_create_vacation(
-                    "Trip", 28.0, 15.0, "2026-09-01", "T080000Z"
-                ),
-                "invalid_vacation_period",
-            ),
-            (
-                entity.async_create_vacation("Trip", 28.0, 15.0, "2026-09-01", "08:00"),
-                "invalid_vacation_period",
-            ),
-            (
-                entity.async_create_vacation("Trip", 28.0, 15.0, "2026-09-01", None),
-                "invalid_vacation_period",
-            ),
-            (
                 entity.async_create_vacation("Trip", 28.0, 15.0, fan_min_on_time=True),
-                "invalid_vacation_options",
-            ),
-            (
-                entity.async_create_vacation(
-                    "Trip",
-                    28.0,
-                    15.0,
-                    fan_min_on_time=2.5,  # type: ignore[arg-type]
-                ),
                 "invalid_vacation_options",
             ),
             (entity.async_set_occupancy_modes(), "invalid_occupancy_modes"),

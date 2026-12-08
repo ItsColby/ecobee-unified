@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any, override
 
-import probatio
 from homeassistant.components.climate import ClimateEntity
 from homeassistant.components.climate.const import (
     ClimateEntityFeature,
@@ -16,8 +15,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
-    MAX_FAN_RUNTIME_MINUTES,
-    MIN_FAN_RUNTIME_MINUTES,
     SERVICE_CREATE_VACATION,
     SERVICE_DELETE_VACATION,
     SERVICE_SET_OCCUPANCY_MODES,
@@ -44,8 +41,6 @@ from .services import (
     ATTR_START_DATE,
     ATTR_START_TIME,
     ATTR_VACATION_NAME,
-    date_string,
-    time_string,
 )
 
 SUPPORTED_CONTROL_FEATURES = (
@@ -378,33 +373,14 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
     ) -> None:
         """Create one mapped Ecobee vacation without claiming confirmation."""
 
-        name = vacation_name.strip()
-        if not name or len(name) > 12:
-            raise_validation("invalid_vacation_name")
         mapping_id = self._mapping.mapping_id
         cool = self._manager.validated_vacation_temperature(mapping_id, cool_temp)
         heat = self._manager.validated_vacation_temperature(mapping_id, heat_temp)
         if heat > cool:
             raise_validation("invalid_vacation_temperature_range")
-        if fan_mode not in {"auto", "on"} or isinstance(fan_min_on_time, bool):
+        # The service schema's ``int`` accepts True, so reject it here.
+        if isinstance(fan_min_on_time, bool):
             raise_validation("invalid_vacation_options")
-        if not isinstance(fan_min_on_time, int) or not (
-            MIN_FAN_RUNTIME_MINUTES <= fan_min_on_time <= MAX_FAN_RUNTIME_MINUTES
-        ):
-            raise_validation("invalid_vacation_options")
-        if (start_date is None) != (start_time is None) or (end_date is None) != (
-            end_time is None
-        ):
-            raise_validation("invalid_vacation_period")
-        try:
-            if start_date is not None and start_time is not None:
-                date_string(start_date)
-                time_string(start_time)
-            if end_date is not None and end_time is not None:
-                date_string(end_date)
-                time_string(end_time)
-        except probatio.Invalid:
-            raise_validation("invalid_vacation_period")
         # The validated fixed-width ISO strings sort in chronological order.
         if (
             start_date is not None
@@ -415,7 +391,7 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
         ):
             raise_validation("invalid_vacation_period")
         service_data: dict[str, Any] = {
-            ATTR_VACATION_NAME: name,
+            ATTR_VACATION_NAME: vacation_name,
             ATTR_COOL_TEMP: cool,
             ATTR_HEAT_TEMP: heat,
             ATTR_FAN_MODE: fan_mode,
@@ -443,13 +419,10 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
     async def async_delete_vacation(self, vacation_name: str) -> None:
         """Delete one named mapped Ecobee vacation exactly once."""
 
-        name = vacation_name.strip()
-        if not name or len(name) > 12:
-            raise_validation("invalid_vacation_name")
         await self._manager.async_vendor_action(
             self._mapping.mapping_id,
             SERVICE_DELETE_VACATION,
-            {ATTR_VACATION_NAME: name},
+            {ATTR_VACATION_NAME: vacation_name},
             self._context,
         )
 
@@ -461,11 +434,6 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
         """Set at least one mapped Ecobee occupancy policy exactly once."""
 
         if auto_away is None and follow_me is None:
-            raise_validation("invalid_occupancy_modes")
-        if any(
-            value is not None and not isinstance(value, bool)
-            for value in (auto_away, follow_me)
-        ):
             raise_validation("invalid_occupancy_modes")
         service_data = {
             key: value
@@ -489,10 +457,8 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
     ) -> None:
         """Set explicit Ecobee sensor participation exactly once."""
 
-        if (
-            not 1 <= len(device_ids) <= 32
-            or len(device_ids) != len(set(device_ids))
-            or any(not item for item in device_ids)
+        if len(device_ids) != len(set(device_ids)) or any(
+            not item for item in device_ids
         ):
             raise_validation("invalid_sensor_selection")
         if not self._manager.ecobee_sensor_devices_valid(
@@ -505,7 +471,7 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
             if preset_mode is not None
             else self._snapshot.climate_mode
         )
-        if not requested_preset or len(requested_preset) > 64:
+        if not requested_preset:
             raise_validation("invalid_sensor_selection")
         service_data[ATTR_PRESET_MODE] = ECOBEE_BUILT_IN_PROFILE_NAMES.get(
             requested_preset.casefold(), requested_preset

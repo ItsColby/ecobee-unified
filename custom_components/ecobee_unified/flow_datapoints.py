@@ -165,7 +165,7 @@ def _datapoint_from_input(
     registry = er.async_get(hass)
     name = str(user_input.get("name", "")).strip()
     if not name or len(name) > 64:
-        raise probatio.Invalid("invalid_name")
+        raise probatio.Invalid("invalid_datapoint_name")
     sources = []
     for slot in SOURCE_SLOTS:
         selected = user_input.get(f"{slot}_entity")

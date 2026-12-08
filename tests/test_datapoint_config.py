@@ -497,6 +497,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
             ({"secondary_entity": mismatched.entity_id}, "source_identity_mismatch"),
             ({"secondary_attribute": "nonexistent"}, "source_attribute_missing"),
             ({"max_age_seconds": 0.5}, "datapoint_invalid_timing"),
+            ({"name": " "}, "invalid_datapoint_name"),
         )
         entry = self._entry()
         for changes, expected in cases:

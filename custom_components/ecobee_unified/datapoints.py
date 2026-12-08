@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime
 from math import isfinite, ulp
 from typing import Any, Literal, get_args
@@ -100,22 +100,16 @@ class SourceBinding:
     def from_dict(cls, value: Mapping[str, Any]) -> SourceBinding:
         """Parse saved selections without silently replacing invalid fields."""
         return cls(
-            entity=value["entity"],
-            attribute=value.get("attribute"),
-            timestamp_attribute=value.get("timestamp_attribute"),
-            unit=value.get("unit"),
-            max_age_seconds=value.get("max_age_seconds"),
+            **{
+                item.name: value[item.name]
+                for item in fields(cls)
+                if item.name in value
+            }
         )
 
     def as_dict(self) -> dict[str, Any]:
         """Return the persisted contract."""
-        return {
-            "entity": self.entity,
-            "attribute": self.attribute,
-            "timestamp_attribute": self.timestamp_attribute,
-            "unit": self.unit,
-            "max_age_seconds": self.max_age_seconds,
-        }
+        return {item.name: getattr(self, item.name) for item in fields(self)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,36 +169,16 @@ class DatapointConfig:
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> DatapointConfig:
         """Restore stable mapping identities, including temporarily missing sources."""
-        return cls(
-            datapoint_id=value["datapoint_id"],
-            name=value["name"],
-            kind=value["kind"],
-            sources=tuple(SourceBinding.from_dict(item) for item in value["sources"]),
-            unit=value.get("unit"),
-            time_basis=value.get("time_basis", "current"),
-            interval_seconds=value.get("interval_seconds"),
-            max_age_seconds=value.get("max_age_seconds", 0),
-            fallback=value.get("fallback", True),
-            semantic=value.get("semantic"),
-            minimum_value=value.get("minimum_value"),
-            maximum_value=value.get("maximum_value"),
-        )
+        known = {
+            item.name: value[item.name] for item in fields(cls) if item.name in value
+        }
+        sources = tuple(SourceBinding.from_dict(item) for item in value["sources"])
+        return cls(**known | {"sources": sources})
 
     def as_dict(self) -> dict[str, Any]:
         """Return the complete portable saved configuration."""
-        return {
-            "datapoint_id": self.datapoint_id,
-            "name": self.name,
-            "kind": self.kind,
-            "sources": [item.as_dict() for item in self.sources],
-            "unit": self.unit,
-            "time_basis": self.time_basis,
-            "interval_seconds": self.interval_seconds,
-            "max_age_seconds": self.max_age_seconds,
-            "fallback": self.fallback,
-            "semantic": self.semantic,
-            "minimum_value": self.minimum_value,
-            "maximum_value": self.maximum_value,
+        return {item.name: getattr(self, item.name) for item in fields(self)} | {
+            "sources": [item.as_dict() for item in self.sources]
         }
 
 

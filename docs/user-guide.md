@@ -96,8 +96,8 @@ report in that unit before submitting a vacation. Ecobee handles omitted
 endpoints and interprets times as sent. The action editor shows each field's
 limits and defaults.
 
-Verify the chosen devices' thermostat association yourself. Unified normalizes
-`Home`, `Away`, and `Sleep` preset names and forwards other names.
+See the action editor's **Comfort profile** field for how it handles profile
+names. Verify that the chosen devices belong to the intended thermostat.
 
 For display messages, target the **Unified notification entity** with
 `notify.send_message`. Send nonblank text. Titles are ignored, and success

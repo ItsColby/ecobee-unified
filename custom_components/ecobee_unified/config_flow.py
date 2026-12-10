@@ -303,7 +303,6 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     _mapping_from_input(
                         self.hass,
                         user_input,
-                        mapping_id=str(current[CONF_MAPPING_ID]),
                         preserved=MappingConfig.from_dict(current),
                     ),
                 )
@@ -427,7 +426,6 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_update_reload_and_abort(
             entry,
             data=deepcopy(accepted_data),
-            reason="reconfigure_successful",
             reload_even_if_entry_is_unchanged=False,
         )
 
@@ -505,7 +503,7 @@ class EcobeeUnifiedOptionsFlow(config_entries.OptionsFlowWithReload):
         """Choose the thermostat whose read precedence should change."""
         if self._configuration_changed():
             return self.async_abort(reason="configuration_changed")
-        mappings = (self._original_data or {}).get(CONF_MAPPINGS, [])
+        mappings = self.config_entry.data.get(CONF_MAPPINGS, [])
         if user_input is not None:
             selected = str(user_input[CONF_MAPPING_ID])
             if _single_row(mappings, CONF_MAPPING_ID, selected) is None:

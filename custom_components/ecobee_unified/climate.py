@@ -10,7 +10,7 @@ from homeassistant.components.climate.const import (
     HVACAction,
     HVACMode,
 )
-from homeassistant.const import ATTR_TEMPERATURE, PRECISION_TENTHS
+from homeassistant.const import PRECISION_TENTHS
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -186,13 +186,11 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
     @override
     def supported_features(self) -> ClimateEntityFeature:
         snapshot = self._snapshot
-        features = ClimateEntityFeature(0)
-        if snapshot.homekit_writable:
-            features = (
-                ClimateEntityFeature(snapshot.supported_features)
-                & SUPPORTED_CONTROL_FEATURES
-            )
-        if snapshot.homekit_preset_writable and snapshot.preset_modes:
+        features = (
+            ClimateEntityFeature(snapshot.supported_features)
+            & SUPPORTED_CONTROL_FEATURES
+        )
+        if snapshot.preset_modes:
             features |= ClimateEntityFeature.PRESET_MODE
         return features
 
@@ -257,76 +255,39 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
         }
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        if hvac_mode.value not in self._snapshot.hvac_modes:
-            raise_validation("unsupported_hvac_mode")
-        await self._manager.async_standard_command(
-            self._mapping.mapping_id,
-            "set_hvac_mode",
-            {"hvac_mode": hvac_mode.value},
-            {"hvac_mode": hvac_mode},
-            self._context,
+        await self._async_standard_command(
+            "set_hvac_mode", {"hvac_mode": hvac_mode.value}
         )
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
+        await self._async_standard_command("set_temperature", kwargs)
+
+    async def async_set_fan_mode(self, fan_mode: str) -> None:
+        await self._async_standard_command("set_fan_mode", {"fan_mode": fan_mode})
+
+    async def async_set_humidity(self, humidity: int) -> None:
+        await self._async_standard_command("set_humidity", {"humidity": humidity})
+
+    async def _async_standard_command(
+        self, service: str, service_data: dict[str, Any]
+    ) -> None:
         mapping_id = self._mapping.mapping_id
-        expected: dict[str, Any] = {}
-        if ATTR_TEMPERATURE in kwargs:
-            self._require_feature(ClimateEntityFeature.TARGET_TEMPERATURE)
-            expected["target_temperature"] = self._manager.validated_temperature(
-                mapping_id, kwargs[ATTR_TEMPERATURE]
-            )
-        for field, target in (
-            ("target_temp_low", "target_temperature_low"),
-            ("target_temp_high", "target_temperature_high"),
-        ):
-            if field in kwargs:
-                self._require_feature(ClimateEntityFeature.TARGET_TEMPERATURE_RANGE)
-                expected[target] = self._manager.validated_temperature(
-                    mapping_id, kwargs[field]
-                )
-        low = expected.get("target_temperature_low")
-        high = expected.get("target_temperature_high")
-        if low is not None and high is not None and low > high:
-            raise_validation("invalid_temperature_range")
-        if "hvac_mode" in kwargs:
-            mode_value = kwargs["hvac_mode"].value
-            if mode_value not in self._snapshot.hvac_modes:
-                raise_validation("unsupported_hvac_mode")
-            expected["hvac_mode"] = mode_value
+        expected = self._manager.validate_standard_command(
+            mapping_id, service, service_data
+        )
+        if service == "set_humidity":
+            service_data = {"humidity": expected["target_humidity"]}
         await self._manager.async_standard_command(
             mapping_id,
-            "set_temperature",
-            kwargs,
+            service,
+            service_data,
             expected,
             self._context,
         )
 
-    async def async_set_fan_mode(self, fan_mode: str) -> None:
-        self._require_feature(ClimateEntityFeature.FAN_MODE)
-        if fan_mode not in self._snapshot.fan_modes:
-            raise_validation("unsupported_fan_mode")
-        await self._manager.async_standard_command(
-            self._mapping.mapping_id,
-            "set_fan_mode",
-            {"fan_mode": fan_mode},
-            {"fan_mode": fan_mode},
-            self._context,
-        )
-
-    async def async_set_humidity(self, humidity: int) -> None:
-        self._require_feature(ClimateEntityFeature.TARGET_HUMIDITY)
-        mapping_id = self._mapping.mapping_id
-        target_humidity = self._manager.validated_humidity(mapping_id, humidity)
-        await self._manager.async_standard_command(
-            mapping_id,
-            "set_humidity",
-            {"humidity": target_humidity},
-            {"target_humidity": target_humidity},
-            self._context,
-        )
-
     async def async_set_preset_mode(self, preset_mode: str) -> None:
-        self._require_feature(ClimateEntityFeature.PRESET_MODE)
+        if not self.supported_features & ClimateEntityFeature.PRESET_MODE:
+            raise_validation("unsupported_command")
         if preset_mode not in self._snapshot.preset_modes:
             raise_validation("unsupported_preset_mode")
         await self._manager.async_set_preset_mode(
@@ -334,24 +295,10 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
         )
 
     async def async_turn_off(self) -> None:
-        self._require_feature(ClimateEntityFeature.TURN_OFF)
-        await self._manager.async_standard_command(
-            self._mapping.mapping_id,
-            "turn_off",
-            {},
-            {"hvac_mode": HVACMode.OFF.value},
-            self._context,
-        )
+        await self._async_standard_command("turn_off", {})
 
     async def async_turn_on(self) -> None:
-        self._require_feature(ClimateEntityFeature.TURN_ON)
-        await self._manager.async_standard_command(
-            self._mapping.mapping_id,
-            "turn_on",
-            {},
-            {"hvac_mode": "__not_off__"},
-            self._context,
-        )
+        await self._async_standard_command("turn_on", {})
 
     async def async_resume_program(self) -> None:
         await self._manager.async_resume_program(
@@ -481,7 +428,3 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
             service_data,
             self._context,
         )
-
-    def _require_feature(self, feature: ClimateEntityFeature) -> None:
-        if not self.supported_features & feature:
-            raise_validation("unsupported_command")

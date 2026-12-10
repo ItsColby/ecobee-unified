@@ -131,16 +131,27 @@ def test_missing_cloud_detail_is_coarse_and_policy_controls_fallback(
     assert strict.homekit_writable
 
 
+@pytest.mark.parametrize("field", READ_POLICY_FIELDS)
 @pytest.mark.parametrize(
-    "field",
-    # hvac_action is covered by the preceding fallback test.
-    [field for field in READ_POLICY_FIELDS if field != "hvac_action"],
+    "policy", ["homekit_first", "ecobee_first", "ecobee_only", "homekit_only"]
 )
-def test_each_read_policy_has_explicit_no_fallback(field: str) -> None:
+def test_each_read_policy_reports_only_homekit_first_fallback(
+    field: str, policy: str
+) -> None:
     missing = RawSource(None)
     cloud = report("cooling", "compCool1")
-    snapshot = build_snapshot(missing, cloud, read_policies={field: "homekit_only"})
-    assert getattr(snapshot, field) is None
+    policies = dict.fromkeys(READ_POLICY_FIELDS, "homekit_only")
+    policies[field] = policy
+    snapshot = build_snapshot(missing, cloud, read_policies=policies)
+    if policy == "homekit_only":
+        assert getattr(snapshot, field) is None
+        assert field not in snapshot.provenance
+    else:
+        assert getattr(snapshot, field) is not None
+        assert snapshot.provenance[field] == "ecobee"
+    assert ("homekit_read_fallback" in snapshot.degradation) == (
+        policy == "homekit_first"
+    )
     assert not snapshot.homekit_writable
     assert snapshot.ecobee_writable
 
@@ -174,6 +185,9 @@ def test_conflicting_target_range_preserves_owners_and_recovers(
     assert "target_temperature_range_conflict" in degradation_problem_reasons(conflict)
     assert conflict.provenance["target_temperature_low"] == "homekit"
     assert conflict.provenance["target_temperature_high"] == "ecobee"
+    assert ("homekit_read_fallback" in conflict.degradation) == (
+        selection == "partial_fallback"
+    )
     assert conflict.available
     assert conflict.current_temperature == baseline.current_temperature
     assert conflict.target_temperature == baseline.target_temperature

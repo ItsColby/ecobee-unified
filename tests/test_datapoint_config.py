@@ -163,6 +163,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
         self.assertEqual(values["name"], saved["name"])
         self.assertEqual(35, saved["maximum_value"])
         self.assertFalse(saved["fallback"])
+        self.assertEqual("homeassistant", result.get("translation_domain"))
 
     async def test_reconfigure_stale_data_or_options_aborts_without_write_or_reload(
         self,
@@ -219,6 +220,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
             self.assertEqual("reconfigure_successful", result["reason"])
             reload.assert_not_called()
         self.assertEqual(original, entry.data)
+        self.assertEqual("homeassistant", result.get("translation_domain"))
 
     def _physical_temperature_values(self, **changes: Any) -> dict[str, Any]:
         """Create an identity-proven pair of physical temperature observations."""

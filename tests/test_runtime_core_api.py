@@ -51,6 +51,7 @@ from custom_components.ecobee_unified.button import (
 )
 from custom_components.ecobee_unified.climate import EcobeeUnifiedClimate
 from custom_components.ecobee_unified.config_flow import (
+    _mapping_form_defaults,
     _mapping_from_input,
     _options_schema,
     _validate_no_duplicate_sources,
@@ -1087,7 +1088,22 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
                     signal, [call.args[1] for call in dispatch.call_args_list]
                 )
 
-                settle_callback(None)
+                report_times = {
+                    entity_id: self.hass.states.get(entity_id).last_updated
+                    for entity_id in (
+                        self.homekit.entity_id,
+                        self.homekit_temperature.entity_id,
+                    )
+                }
+                with patch.object(
+                    manager, "refresh_mapping", wraps=manager.refresh_mapping
+                ) as refresh:
+                    settle_callback(None)
+                refresh.assert_called_once_with(
+                    mapping.mapping_id,
+                    report_times=report_times,
+                    homekit_pair_settled=True,
+                )
                 settled = manager.snapshot(mapping.mapping_id)
                 self.assertEqual(20.96, settled.current_temperature)
                 self.assertEqual(
@@ -1246,10 +1262,10 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
                     },
                 )
                 await self.hass.async_block_till_done()
-                self.assertIn(mapping.mapping_id, manager._unsub_homekit_settles)
+                self.assertIn(mapping.mapping_id, manager._pending_homekit_settles)
                 await manager.async_stop()
                 cancel.assert_called()
-                self.assertFalse(manager._unsub_homekit_settles)
+                self.assertFalse(manager._pending_homekit_settles)
         finally:
             await manager.async_stop()
 
@@ -1324,7 +1340,7 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
                         },
                         f"{state} {unit}",
                     )
-                self.assertFalse(manager._unsub_temperature_mismatches)
+                self.assertFalse(manager._pending_temperature_mismatches)
                 self.hass.states.async_set(
                     self.homekit_temperature.entity_id, "20.02", attributes
                 )
@@ -1364,7 +1380,7 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
                     self.ecobee.entity_id, "heat", self._attributes(21.0)
                 )
                 await self.hass.async_block_till_done()
-                self.assertFalse(manager._unsub_homekit_settles)
+                self.assertFalse(manager._pending_homekit_settles)
                 confirmation = next(
                     call.args[2]
                     for call in schedule.call_args_list
@@ -1426,7 +1442,7 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         ) as schedule:
             await manager.async_start()
             try:
-                self.assertTrue(manager._unsub_temperature_mismatches)
+                self.assertTrue(manager._pending_temperature_mismatches)
                 for temperature in (20.0, 21.0, 20.0):
                     self.hass.states.async_set(
                         self.homekit.entity_id, "heat", self._attributes(temperature)
@@ -1467,8 +1483,8 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
                 self.assertNotIn(
                     "homekit_temperature_recovery_pending", snapshot.degradation
                 )
-                self.assertFalse(manager._temperature_mismatch_candidates)
-                self.assertFalse(manager._unsub_homekit_settles)
+                self.assertFalse(manager._pending_temperature_mismatches)
+                self.assertFalse(manager._pending_homekit_settles)
             finally:
                 await manager.async_stop()
 
@@ -1503,14 +1519,38 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
                     "homekit_temperature_recovery_pending",
                     manager.snapshot(mapping.mapping_id).degradation,
                 )
+                schedule.reset_mock()
+                self.hass.states.async_set(
+                    self.homekit_temperature.entity_id,
+                    "20.1",
+                    {
+                        ATTR_DEVICE_CLASS: SensorDeviceClass.TEMPERATURE,
+                        ATTR_UNIT_OF_MEASUREMENT: "°C",
+                    },
+                )
+                manager.refresh_mapping(mapping.mapping_id)
+                replacement = next(
+                    call
+                    for call in schedule.call_args_list
+                    if call.args[2].func == manager._handle_temperature_mismatch
+                )
+                pending = manager._pending_temperature_mismatches[mapping.mapping_id]
                 deadline_call.args[2](None)
+                self.assertIs(
+                    pending, manager._pending_temperature_mismatches[mapping.mapping_id]
+                )
+                self.assertNotIn(
+                    "homekit_temperature_recovery_pending",
+                    manager.snapshot(mapping.mapping_id).degradation,
+                )
+                replacement.args[2](None)
                 self.assertIn(
                     "homekit_temperature_recovery_pending",
                     manager.snapshot(mapping.mapping_id).degradation,
                 )
                 schedule.reset_mock()
                 manager.refresh_mapping(mapping.mapping_id)
-                self.assertFalse(manager._unsub_temperature_mismatches)
+                self.assertFalse(manager._pending_temperature_mismatches)
                 self.assertFalse(
                     any(
                         call.args[2].func == manager._handle_temperature_mismatch
@@ -1527,12 +1567,11 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
                 )
                 await self.hass.async_block_till_done()
                 manager.refresh_mapping(mapping.mapping_id)
-                cancel = manager._unsub_temperature_mismatches[mapping.mapping_id]
-                self.assertTrue(manager._temperature_mismatch_candidates)
+                deadline = manager._pending_temperature_mismatches[mapping.mapping_id]
             finally:
                 await manager.async_stop()
-            cancel.assert_called_once_with()
-            self.assertFalse(manager._temperature_mismatch_candidates)
+            deadline.cancel.assert_called_once_with()
+            self.assertFalse(manager._pending_temperature_mismatches)
             self.assertFalse(manager._temperature_recovery)
 
     async def test_temperature_quarantine_survives_rename_and_is_mapping_local(
@@ -1808,7 +1847,6 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
 
         calls = self._capture_service("button", "press")
         entity = EcobeeUnifiedResumeProgramButton(self.manager, self.mapping)
-        self.assertEqual(self.homekit.device_id, entity.device_entry.id)
         self.assertTrue(entity.available)
         await entity.async_press()
         self.assertEqual(1, len(calls))
@@ -2858,41 +2896,33 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
             dict(calls[0].data),
         )
 
-        calls.clear()
-        await entity.async_set_sensors_used_in_climate(
-            [sensor_device.id], preset_mode="home"
-        )
-        self.assertEqual(1, len(calls))
-        self.assertEqual("set_sensors_used_in_climate", calls[0].service)
-        self.assertEqual(
-            {
-                "entity_id": self.ecobee.entity_id,
-                "device_ids": [sensor_device.id],
-                "preset_mode": "Home",
-            },
-            dict(calls[0].data),
-        )
-
-        calls.clear()
-        ecobee_state = self.hass.states.get(self.ecobee.entity_id)
-        assert ecobee_state is not None
-        self.hass.states.async_set(
-            self.ecobee.entity_id,
-            ecobee_state.state,
-            {**ecobee_state.attributes, "climate_mode": "Home"},
-        )
-        await self.hass.async_block_till_done()
-        await entity.async_set_sensors_used_in_climate([sensor_device.id])
-        self.assertEqual(1, len(calls))
-        self.assertEqual("set_sensors_used_in_climate", calls[0].service)
-        self.assertEqual(
-            {
-                "entity_id": self.ecobee.entity_id,
-                "device_ids": [sensor_device.id],
-                "preset_mode": "Home",
-            },
-            dict(calls[0].data),
-        )
+        for preset_mode in ("home", None):
+            with self.subTest(preset_mode=preset_mode):
+                calls.clear()
+                if preset_mode is None:
+                    ecobee_state = self.hass.states.get(self.ecobee.entity_id)
+                    assert ecobee_state is not None
+                    self.hass.states.async_set(
+                        self.ecobee.entity_id,
+                        ecobee_state.state,
+                        {**ecobee_state.attributes, "climate_mode": "Home"},
+                    )
+                    await self.hass.async_block_till_done()
+                    await entity.async_set_sensors_used_in_climate([sensor_device.id])
+                else:
+                    await entity.async_set_sensors_used_in_climate(
+                        [sensor_device.id], preset_mode=preset_mode
+                    )
+                self.assertEqual(1, len(calls))
+                self.assertEqual("set_sensors_used_in_climate", calls[0].service)
+                self.assertEqual(
+                    {
+                        "entity_id": self.ecobee.entity_id,
+                        "device_ids": [sensor_device.id],
+                        "preset_mode": "Home",
+                    },
+                    dict(calls[0].data),
+                )
 
     async def test_vacation_temperature_bounds_follow_ecobee_writer_unit(
         self,
@@ -3043,6 +3073,66 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         self.assertEqual("ecobee_writer_unavailable", raised.exception.translation_key)
         self.assertEqual([], climate_calls + button_calls + fan_calls)
 
+    async def test_climate_sampling_preserves_device_attachment_health(self) -> None:
+        registry = er.async_get(self.hass)
+        mapping = replace(
+            self.mapping, homekit_temperature_entity=self.homekit_temperature.id
+        )
+        homekit_entity_id = self.homekit.entity_id
+        before = self.hass.states.get(homekit_entity_id)
+        assert before is not None
+        after = Mock(
+            attributes={"current_temperature": 21.0},
+            last_updated=before.last_updated,
+        )
+        event = Mock(data={"old_state": before, "new_state": after})
+        homekit_reads = []
+        ecobee_reads = []
+        read_climate = self.manager._climate_raw_source
+        devices = dr.async_get(self.hass)
+        get_device = devices.async_get
+
+        def capture_health(reference, *args, **kwargs):
+            result = read_climate(reference, *args, **kwargs)
+            reads = homekit_reads if reference == self.homekit.id else ecobee_reads
+            reads.append(result.health)
+            return result
+
+        def read_device(device_id, **kwargs):
+            if dangling and device_id == self.homekit.device_id:
+                return None
+            return get_device(device_id, **kwargs)
+
+        registry.async_update_entity(self.ecobee.entity_id, device_id=None)
+        with patch.object(self.manager, "_climate_raw_source", capture_health):
+            for device_id, disabled_by, dangling, health in (
+                (self.homekit.device_id, None, False, SourceHealth.HEALTHY),
+                (None, None, False, SourceHealth.MISSING),
+                (self.homekit.device_id, None, True, SourceHealth.MISSING),
+                (None, er.RegistryEntryDisabler.USER, False, SourceHealth.UNAVAILABLE),
+            ):
+                with self.subTest(
+                    device_id=device_id, disabled_by=disabled_by, dangling=dangling
+                ):
+                    registry.async_update_entity(
+                        homekit_entity_id, device_id=device_id, disabled_by=disabled_by
+                    )
+                    homekit_reads.clear()
+                    ecobee_reads.clear()
+                    # Core rejects dangling IDs at write time. Simulate the
+                    # device disappearing before Unified reads the saved link.
+                    with patch.object(devices, "async_get", side_effect=read_device):
+                        self.manager.refresh_mapping("mapping_a")
+                        self.assertIs(
+                            health,
+                            self.manager.snapshot("mapping_a").source_health["homekit"],
+                        )
+                        self.manager._record_climate_temperature_change(
+                            mapping, homekit_entity_id, event
+                        )
+                    self.assertEqual([health, health], homekit_reads)
+                    self.assertEqual([SourceHealth.HEALTHY], ecobee_reads)
+
     async def test_optional_sibling_device_drift_degrades_and_recovers(self) -> None:
         registry = er.async_get(self.hass)
         preset_id = self.homekit_preset.id
@@ -3053,10 +3143,6 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         )
         self.assertIs(
             SourceHealth.HEALTHY, self.manager._raw_source(preset_id, None).health
-        )
-        self.assertIs(
-            SourceHealth.MISSING,
-            self.manager._raw_source(preset_id, None, require_device=True).health,
         )
         registry.async_update_entity(
             self.homekit_preset.entity_id, disabled_by=er.RegistryEntryDisabler.USER
@@ -3438,8 +3524,9 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         call_count = len(calls)
         with self.assertRaises(ServiceValidationError):
             await entity.async_set_hvac_mode(HVACMode.DRY)
-        with self.assertRaises(ServiceValidationError):
+        with self.assertRaises(ServiceValidationError) as raised:
             await entity.async_set_fan_mode("unsupported")
+        self.assertEqual("unsupported_fan_mode", raised.exception.translation_key)
         with self.assertRaises(ServiceValidationError):
             await entity.async_set_temperature(temperature=100.0)
         with self.assertRaises(ServiceValidationError):
@@ -3454,7 +3541,40 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
             await entity.async_set_temperature(temperature=22.0, hvac_mode=HVACMode.DRY)
         with self.assertRaises(ServiceValidationError):
             await entity.async_set_preset_mode("Sleep")
+
+        unsupported = attributes | {"supported_features": 0}
+        self.hass.states.async_set(self.homekit.entity_id, "heat", unsupported)
+        await self.hass.async_block_till_done()
+        for command in (entity.async_turn_off, entity.async_turn_on):
+            with self.assertRaises(ServiceValidationError) as raised:
+                await command()
+            self.assertEqual("unsupported_command", raised.exception.translation_key)
+        with self.assertRaises(ServiceValidationError) as raised:
+            await entity.async_set_fan_mode("auto")
+        self.assertEqual("unsupported_command", raised.exception.translation_key)
         self.assertEqual(call_count, len(calls))
+
+    async def test_standard_command_rejects_inverted_temperature_range(self) -> None:
+        calls = self._capture_service("climate", "set_temperature")
+        self.hass.states.async_set(
+            self.homekit.entity_id,
+            "heat",
+            self._attributes(20.0)
+            | {
+                "supported_features": int(ClimateEntityFeature.TARGET_TEMPERATURE_RANGE)
+            },
+        )
+        self.manager.refresh_mapping("mapping_a")
+        with self.assertRaises(ServiceValidationError) as raised:
+            await self.manager.async_standard_command(
+                "mapping_a",
+                "set_temperature",
+                {"target_temp_low": 25.0, "target_temp_high": 20.0},
+                {"target_temperature_low": 25.0, "target_temperature_high": 20.0},
+                None,
+            )
+        self.assertEqual("invalid_temperature_range", raised.exception.translation_key)
+        self.assertEqual([], calls)
 
     async def test_late_observation_cannot_confirm_newer_command(self) -> None:
         calls = self._capture_service("climate", "set_temperature")
@@ -3586,6 +3706,8 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         async def fail(_call: ServiceCall) -> None:
             nonlocal calls
             calls += 1
+            subscribe.reset_mock()
+            refresh.reset_mock()
             raise RuntimeError("private backend detail")
 
         writers = (
@@ -3599,7 +3721,19 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
             with self.subTest(service=service):
                 calls = 0
                 self.hass.services.async_register(service_domain, service, fail)
-                with self.assertRaises(HomeAssistantError) as raised:
+                with (
+                    patch.object(
+                        self.manager,
+                        "_subscribe_state_reports",
+                        wraps=self.manager._subscribe_state_reports,
+                    ) as subscribe,
+                    patch.object(
+                        self.manager,
+                        "refresh_mapping",
+                        wraps=self.manager.refresh_mapping,
+                    ) as refresh,
+                    self.assertRaises(HomeAssistantError) as raised,
+                ):
                     if service == "set_temperature":
                         await self.manager.async_standard_command(
                             "mapping_a",
@@ -3630,6 +3764,8 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
                             None,
                         )
                 self.assertEqual(1, calls)
+                subscribe.assert_called_once_with()
+                refresh.assert_called_once_with("mapping_a")
                 self.assertEqual(key, raised.exception.translation_key)
                 self.assertNotIn("private backend detail", str(raised.exception))
                 self.assertEqual(
@@ -3803,21 +3939,31 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         self.assertNotIn(self.ecobee.entity_id, rendered)
 
     async def test_reconfigure_can_preserve_temporarily_missing_reference(self) -> None:
+        entry = self._add_mapping_entry()
         er.async_get(self.hass).async_remove(self.homekit.entity_id)
         await self.hass.async_block_till_done()
         self.assertIsNotNone(self._mapping_issue())
-        updated = _mapping_from_input(
-            self.hass,
-            {
-                CONF_NAME: "Zone A renamed",
-                CONF_HOMEKIT_ENTITY: self.homekit.id,
-                CONF_ECOBEE_ENTITY: self.ecobee.entity_id,
-            },
-            mapping_id=self.mapping.mapping_id,
-            preserved=self.mapping,
-        )
+        edit = {
+            key: value
+            for key, value in _mapping_form_defaults(
+                self.hass, self.mapping.as_dict()
+            ).items()
+            if value is not None
+        }
+        edit[CONF_NAME] = "Zone A renamed"
+        updated = _mapping_from_input(self.hass, edit, preserved=self.mapping)
         self.assertEqual(self.homekit.id, updated[CONF_HOMEKIT_ENTITY])
-        self.assertEqual(self.mapping.mapping_id, updated["mapping_id"])
+        self.assertEqual(self.mapping.mapping_id, updated[CONF_MAPPING_ID])
+
+        result = await self._next(await self._open(entry), "reconfigure_edit")
+        result = await self._submit(result, {CONF_MAPPING_ID: self.mapping.mapping_id})
+        result = await self._submit(result, edit)
+        self.assertIs(FlowResultType.MENU, result["type"], result.get("errors"))
+        result = await self._next(result, "reconfigure_finish")
+        with patch.object(self.hass.config_entries, "async_schedule_reload"):
+            result = await self._submit(result, {})
+        self.assertEqual("reconfigure_successful", result["reason"])
+        self.assertEqual(updated, entry.data[CONF_MAPPINGS][0])
 
     async def test_source_device_transitions_relink_without_recreating_entry(
         self,

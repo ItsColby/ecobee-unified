@@ -546,11 +546,22 @@ def _source_metadata(
         if config.kind == "profile"
         else None
     )
-    if binding.attribute is not None:
-        return (
-            _attribute_metadata(hass, config, binding, entry, attributes),
-            representation,
-        )
+    unit = (
+        _attribute_metadata(hass, config, binding, entry, attributes)
+        if binding.attribute is not None
+        else _state_unit(hass, config, binding, entry, attributes)
+    )
+    _validate_unit(config, unit)
+    return unit, representation
+
+
+def _state_unit(
+    hass: HomeAssistant,
+    config: DatapointConfig,
+    binding: SourceBinding,
+    entry: er.RegistryEntry,
+    attributes: Mapping[str, Any],
+) -> str | None:
     if config.kind == "configured_membership":
         raise ValueError("membership_attribute_required")
     domains = {"binary_sensor"} if config.kind in BINARY_KINDS else {"sensor"}
@@ -587,7 +598,7 @@ def _source_metadata(
     ):
         raise ValueError("temperature_semantic_mismatch")
     unit = attributes.get(ATTR_UNIT_OF_MEASUREMENT, entry.unit_of_measurement)
-    return _assert_unit(binding, unit), representation
+    return _assert_unit(binding, unit)
 
 
 def _profile_representation(
@@ -785,7 +796,6 @@ def validate_datapoint(hass: HomeAssistant, config: DatapointConfig) -> None:
         ):
             raise ValueError("source_timestamp_missing")
         unit, _ = _source_metadata(hass, config, binding, entry, state)
-        _validate_unit(config, unit)
         if state is not None and state.state not in UNAVAILABLE_STATES:
             raw = (
                 state.attributes[binding.attribute]
@@ -861,12 +871,16 @@ def _finite_number(
 
 def _timestamp(raw: Any, now: datetime) -> datetime:
     try:
-        result = dt_util.parse_datetime(raw) if isinstance(raw, str) else raw
-        if not isinstance(result, datetime) or result.tzinfo is None:
-            raise ValueError("invalid_timestamp")
-        result = dt_util.as_utc(result)
+        parsed = dt_util.parse_datetime(raw) if isinstance(raw, str) else raw
+        result = (
+            dt_util.as_utc(parsed)
+            if isinstance(parsed, datetime) and parsed.tzinfo is not None
+            else None
+        )
     except (ValueError, OverflowError) as err:
         raise ValueError("invalid_timestamp") from err
+    if result is None:
+        raise ValueError("invalid_timestamp")
     if (result - now).total_seconds() > 60:
         raise ValueError("future_timestamp")
     return result
@@ -903,10 +917,14 @@ class DatapointManager:
         """Return the stable entry-scoped entity identity."""
         return f"{self.entry_id}_datapoint_{datapoint_id}"
 
-    def resolve_entity_id(self, reference: str) -> str | None:
-        """Resolve only the saved registry identity."""
-        entry = _registry_entry(self.hass, reference)
-        return entry.entity_id if entry else None
+    def primary_device(self, config: DatapointConfig) -> dr.AnyDeviceEntry | None:
+        """Find the device linked to the saved primary-source registry UUID."""
+        source = _registry_entry(self.hass, config.sources[0].entity)
+        return (
+            dr.async_get(self.hass).async_get(source.device_id)
+            if source is not None and source.device_id
+            else None
+        )
 
     def snapshot(self, datapoint_id: str) -> DatapointSnapshot:
         """Return immutable cached normalized state."""
@@ -1019,10 +1037,8 @@ class DatapointManager:
             config = configs.get(entity.unique_id)
             if config is None or entity.platform != DOMAIN:
                 continue
-            source = _registry_entry(self.hass, config.sources[0].entity)
-            device_id = source.device_id if source else None
-            if device_id and dr.async_get(self.hass).async_get(device_id) is None:
-                device_id = None
+            device = self.primary_device(config)
+            device_id = device.id if device is not None else None
             if entity.device_id != device_id:
                 registry.async_update_entity(entity.entity_id, device_id=device_id)
 
@@ -1120,7 +1136,6 @@ class DatapointManager:
         unit, representation = _source_metadata(
             self.hass, config, binding, entry, state
         )
-        _validate_unit(config, unit)
         raw = state.state
         if binding.attribute is not None:
             if binding.attribute not in state.attributes:

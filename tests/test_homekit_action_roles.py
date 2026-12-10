@@ -272,7 +272,6 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
                 CONF_HOMEKIT_PRESET_ENTITY: renamed_preset.entity_id,
                 CONF_HOMEKIT_CLEAR_HOLD_ENTITY: renamed_clear_hold.entity_id,
             },
-            mapping_id=self.mapping.mapping_id,
             preserved=self.mapping,
         )
         self.assertEqual(self.preset.id, mapping[CONF_HOMEKIT_PRESET_ENTITY])
@@ -313,7 +312,6 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
         mapping = _mapping_from_input(
             self.hass,
             defaults,
-            mapping_id=self.mapping.mapping_id,
             preserved=self.mapping,
         )
         self.assertEqual(self.preset.id, mapping[CONF_HOMEKIT_PRESET_ENTITY])

@@ -103,7 +103,7 @@ def _mapping_schema(
 def _mapping_from_input(
     hass: Any,
     user_input: dict[str, Any],
-    mapping_id: str | None = None,
+    *,
     preserved: MappingConfig | None = None,
 ) -> dict[str, str]:
     name = str(user_input[CONF_NAME]).strip()
@@ -136,7 +136,7 @@ def _mapping_from_input(
     ):
         raise probatio.Invalid("physical_device_identity_unproven")
     mapping = MappingConfig(
-        mapping_id=mapping_id or uuid4().hex,
+        mapping_id=(preserved.mapping_id if preserved else None) or uuid4().hex,
         name=name,
         homekit_entity=homekit_entity,
         ecobee_entity=ecobee_entity,
@@ -278,7 +278,7 @@ def _validate_no_duplicate_sources(
     existing: list[dict[str, str]], candidate: dict[str, str]
 ) -> None:
     candidate_optional = _validate_candidate_optional_sources(candidate)
-    candidate_name = candidate[CONF_NAME].strip().casefold()
+    candidate_name = candidate[CONF_NAME].casefold()
     for mapping in existing:
         if mapping[CONF_NAME].strip().casefold() == candidate_name:
             raise probatio.Invalid("duplicate_mapping_name")

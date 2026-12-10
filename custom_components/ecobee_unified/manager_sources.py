@@ -74,16 +74,16 @@ class SourceReader:
         entity_reference: str,
         stale_seconds: int | None,
         *,
-        require_device: bool = False,
         now: datetime,
         report_times: Mapping[str, datetime] | None,
+        required_device_id: str | Sentinel | None = Undefined,
     ) -> RawSource:
         source = self._raw_source(
             entity_reference,
             stale_seconds,
-            require_device=require_device,
             now=now,
             report_times=report_times,
+            required_device_id=required_device_id,
         )
         unit = climate_temperature_unit(self.hass, source.attributes)
         return replace(
@@ -173,7 +173,6 @@ class SourceReader:
         entity_reference: str,
         stale_seconds: int | None,
         *,
-        require_device: bool = False,
         now: datetime | None = None,
         report_times: Mapping[str, datetime] | None = None,
         required_device_id: str | Sentinel | None = Undefined,
@@ -185,11 +184,6 @@ class SourceReader:
             return RawSource(None, health=SourceHealth.UNAVAILABLE)
         if required_device_id is not Undefined and (
             required_device_id is None or registry_entry.device_id != required_device_id
-        ):
-            return RawSource(None, health=SourceHealth.MISSING)
-        if require_device and (
-            registry_entry.device_id is None
-            or dr.async_get(self.hass).async_get(registry_entry.device_id) is None
         ):
             return RawSource(None, health=SourceHealth.MISSING)
         entity_id = registry_entry.entity_id

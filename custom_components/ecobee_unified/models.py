@@ -449,12 +449,11 @@ def build_snapshot(
             else "physical_identity_unproven"
         )
 
-    hvac_policy = policies.get("hvac_mode", DEFAULT_READ_POLICY)
-    hvac_mode, owner = _select_state(homekit, ecobee, hvac_policy)
+    hvac_mode, owner = _select_state(
+        homekit, ecobee, policies.get("hvac_mode", DEFAULT_READ_POLICY)
+    )
     if owner:
         provenance["hvac_mode"] = owner
-        if owner == "ecobee" and hvac_policy == DEFAULT_READ_POLICY:
-            degradation.add("homekit_read_fallback")
     else:
         degradation.add("hvac_mode_unavailable")
 
@@ -464,8 +463,6 @@ def build_snapshot(
         values[target] = value
         if owner:
             provenance[target] = owner
-            if owner == "ecobee" and policy == DEFAULT_READ_POLICY:
-                degradation.add("homekit_read_fallback")
 
     values["target_temperature_low"], values["target_temperature_high"] = (
         _coherent_target_temperature_range(
@@ -487,6 +484,12 @@ def build_snapshot(
     if temperature_owner:
         provenance["current_temperature"] = temperature_owner
     degradation.update(temperature_degradation)
+    if any(
+        provenance.get(field) == "ecobee"
+        and policies.get(field, DEFAULT_READ_POLICY) == DEFAULT_READ_POLICY
+        for field in READ_POLICY_FIELDS
+    ):
+        degradation.add("homekit_read_fallback")
 
     hvac_modes = (
         _bounded_strings(homekit.attributes.get("hvac_modes")) if homekit.usable else ()
@@ -704,8 +707,6 @@ def _select_current_temperature(
     value, owner = _select_attribute(
         homekit, ecobee, "current_temperature", "temperature", policy
     )
-    if owner == "ecobee":
-        degradation.add("homekit_read_fallback")
     if value is None:
         degradation.add("current_temperature_unavailable")
     return value, owner, degradation
@@ -883,13 +884,17 @@ def _temperature_bounds(
 ) -> tuple[float | None, float | None, str | None]:
     """Normalize ordered climate bounds in their source's serialized unit."""
 
-    minimum = _usable_source_attribute(
+    if not source.usable:
+        return None, None, None
+    minimum = _normalize_source_attribute(
         source, "min_temp", "temperature", source_name=source_name
     )
-    maximum = _usable_source_attribute(
+    maximum = _normalize_source_attribute(
         source, "max_temp", "temperature", source_name=source_name
     )
-    unit = _usable_source_attribute(source, "unit_of_measurement", "temperature_unit")
+    unit = _normalize_source_attribute(
+        source, "unit_of_measurement", "temperature_unit"
+    )
     if minimum is None or maximum is None or minimum > maximum or unit is None:
         return None, None, None
     return minimum, maximum, unit
@@ -1065,6 +1070,13 @@ def finite_number(value: object, *, allow_text: bool = False) -> float | None:
     return number if isfinite(number) else None
 
 
+def nonnegative_number(value: object) -> float | None:
+    """Parse a finite, nonnegative sensor reading, including state text."""
+
+    number = finite_number(value, allow_text=True)
+    return number if number is not None and number >= 0 else None
+
+
 def finite_temperature(
     value: object,
     unit: object,
@@ -1133,8 +1145,7 @@ def _bounded_strings(value: Any) -> tuple[str, ...]:
 def _optional_source_number(source: RawSource | None) -> float | None:
     if source is None or not source.usable:
         return None
-    value = finite_number(source.state, allow_text=True)
-    return value if value is not None and value >= 0 else None
+    return nonnegative_number(source.state)
 
 
 def _source_diagnostics(

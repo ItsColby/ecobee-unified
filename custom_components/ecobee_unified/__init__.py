@@ -131,7 +131,7 @@ def _remove_orphaned_entities(
     hass: HomeAssistant,
     entry: EcobeeUnifiedConfigEntry,
 ) -> None:
-    """Remove only entities this entry no longer declares after reconfigure."""
+    """Remove only entities this entry no longer declares."""
 
     runtime = entry.runtime_data
     expected = {

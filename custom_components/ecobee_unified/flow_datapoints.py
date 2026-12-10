@@ -227,13 +227,7 @@ def _datapoint_from_input(
     }
     result["sources"] = [
         {
-            **{
-                key: value
-                for key, value in old_sources.get(
-                    (source["entity"], source.get("attribute")), {}
-                ).items()
-                if key not in source
-            },
+            **old_sources.get((source["entity"], source.get("attribute")), {}),
             **source,
         }
         for source in canonical["sources"]

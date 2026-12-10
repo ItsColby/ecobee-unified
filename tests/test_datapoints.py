@@ -22,6 +22,7 @@ from custom_components.ecobee_unified.datapoints import (
     DatapointConfig,
     DatapointManager,
     SourceBinding,
+    _source_metadata,
     validate_datapoint,
     validate_datapoint_edit_sources,
 )
@@ -186,15 +187,13 @@ async def test_opaque_typed_roles_require_same_bindings_despite_matching_metadat
     unit = None if kind == "occupancy" else "min" if kind == "duration" else "%"
     first = _source(hass, "homekit_controller", kind=kind, unit=unit, domain=domain)
     second = _source(hass, "ecobee", kind=kind, unit=unit, domain=domain)
-    device = dr.async_get(hass).async_get(first.device_id)
-    assert isinstance(device, dr.DeviceEntry)
-    replacement = _source(
+    replacement = _sibling(
         hass,
+        first,
         "homekit_controller",
         kind=kind,
         unit=unit,
         domain=domain,
-        device=device,
         unique_id="other_native_role",
     )
     for source in (first, second, replacement):
@@ -617,6 +616,10 @@ async def test_registry_rename_rebinds_and_device_move_detaches_owned_helper(
     sensor = UnifiedDatapointSensor(manager, config)
     assert sensor.device_entry is not None
     assert sensor.device_entry.id == first.device_id
+    invalid = replace(
+        config, sources=(SourceBinding(first.entity_id), *config.sources[1:])
+    )
+    assert UnifiedDatapointSensor(manager, invalid).device_entry is None
     registry = er.async_get(hass)
     helper = registry.async_get_or_create(
         "sensor",
@@ -663,6 +666,7 @@ async def test_missing_state_fallback_is_configurable_and_removed_reference_not_
     assert manager.snapshot(config.datapoint_id).value == 50
     assert manager.snapshot(config.datapoint_id).source_statuses[0].status == "missing"
     assert not manager.snapshot("strict").available
+    assert UnifiedDatapointSensor(manager, config).device_entry is None
     await manager.async_stop()
 
 
@@ -813,6 +817,22 @@ async def test_boolean_contract_does_not_coerce_unknown_or_truthy_values(
     assert not sensor.available
     assert sensor.is_on is None
     await manager.async_stop()
+
+
+@pytest.mark.parametrize("attribute", [None, "reading"], ids=["state", "attribute"])
+async def test_source_metadata_rejects_an_incompatible_resolved_unit(
+    hass: HomeAssistant, attribute: str | None
+) -> None:
+    source = _source(hass, "homekit_controller", unit="invalid")
+    second = _source(hass, "ecobee")
+    binding = SourceBinding(source.id, attribute, unit="invalid")
+    config = _config(sources=(binding, SourceBinding(second.id)))
+    hass.states.async_set(source.entity_id, "40", {"reading": 40})
+
+    with pytest.raises(ValueError, match=r"^source_unit_mismatch$"):
+        _source_metadata(
+            hass, config, binding, source, hass.states.get(source.entity_id)
+        )
 
 
 async def test_climate_attributes_cannot_relabel_units_or_temperature_semantics(

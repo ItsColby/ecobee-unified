@@ -501,7 +501,7 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
             "20.04",
             {"device_class": "temperature", "unit_of_measurement": "°C"},
         )
-        configured = _mapping_from_input(self.hass, inputs, mapping_id="live_contract")
+        configured = _mapping_from_input(self.hass, inputs)
         self.assertEqual(
             self.homekit_temperature.id,
             configured[CONF_HOMEKIT_TEMPERATURE_ENTITY],
@@ -518,7 +518,7 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
             self.assertFalse(snapshot.degradation)
             self.assertIsNone(
                 ir.async_get(self.hass).async_get_issue(
-                    DOMAIN, mapping_issue_id("live_contract")
+                    DOMAIN, mapping_issue_id(mapping.mapping_id)
                 )
             )
         finally:
@@ -529,9 +529,7 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
     ) -> None:
         inputs = _mapping_form_defaults(self.hass, self.mapping.as_dict())
         inputs[CONF_HOMEKIT_TEMPERATURE_ENTITY] = self.homekit_temperature.entity_id
-        mapping = MappingConfig.from_dict(
-            _mapping_from_input(self.hass, inputs, mapping_id="contract_recovery")
-        )
+        mapping = MappingConfig.from_dict(_mapping_from_input(self.hass, inputs))
         manager = MappingManager(self.hass, "contract_recovery_entry", (mapping,), {})
         valid_attributes = {"device_class": "temperature", "unit_of_measurement": "°C"}
         await manager.async_start()
@@ -576,7 +574,7 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
                     self.assertIs(health, snapshot.source_health["homekit_temperature"])
                     self.assertIn(f"homekit_temperature_{reason}", snapshot.degradation)
                     issue = ir.async_get(self.hass).async_get_issue(
-                        DOMAIN, mapping_issue_id("contract_recovery")
+                        DOMAIN, mapping_issue_id(mapping.mapping_id)
                     )
                     assert issue is not None
                     self.assertEqual(
@@ -606,7 +604,7 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
                     self.assertFalse(recovered.degradation)
                     self.assertIsNone(
                         ir.async_get(self.hass).async_get_issue(
-                            DOMAIN, mapping_issue_id("contract_recovery")
+                            DOMAIN, mapping_issue_id(mapping.mapping_id)
                         )
                     )
         finally:
@@ -617,9 +615,7 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
     ) -> None:
         inputs = _mapping_form_defaults(self.hass, self.mapping.as_dict())
         inputs[CONF_HOMEKIT_TEMPERATURE_ENTITY] = self.homekit_temperature.entity_id
-        mapping = MappingConfig.from_dict(
-            _mapping_from_input(self.hass, inputs, mapping_id="contract_unreadable")
-        )
+        mapping = MappingConfig.from_dict(_mapping_from_input(self.hass, inputs))
         manager = MappingManager(self.hass, "contract_unreadable_entry", (mapping,), {})
         await manager.async_start()
         try:
@@ -650,7 +646,7 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
                     )
                     self.assertIsNone(
                         ir.async_get(self.hass).async_get_issue(
-                            DOMAIN, mapping_issue_id("contract_unreadable")
+                            DOMAIN, mapping_issue_id(mapping.mapping_id)
                         )
                     )
         finally:
@@ -674,9 +670,7 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
         await self.hass.async_block_till_done()
 
         result = await self._next(await self._open(entry), "reconfigure_edit")
-        result = await self._submit(
-            result, {CONF_MAPPING_ID: self.mapping.mapping_id}
-        )
+        result = await self._submit(result, {CONF_MAPPING_ID: self.mapping.mapping_id})
         values = {
             key: value
             for key, value in _mapping_form_defaults(
@@ -754,12 +748,7 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
                 def configure(
                     values: dict[str, Any], preserved: MappingConfig = mapping
                 ) -> dict[str, str]:
-                    return _mapping_from_input(
-                        self.hass,
-                        values,
-                        mapping_id=preserved.mapping_id,
-                        preserved=preserved,
-                    )
+                    return _mapping_from_input(self.hass, values, preserved=preserved)
 
                 self.assertEqual(original.id, configure(defaults)[key])
                 foreign = self._source(

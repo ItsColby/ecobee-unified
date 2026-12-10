@@ -108,6 +108,32 @@ def datapoint_source(
     )
 
 
+async def _open_reconfigure(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> dict[str, Any]:
+    return await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": "reconfigure", "entry_id": entry.entry_id},
+    )
+
+
+async def datapoint_form(
+    hass: HomeAssistant, entry: MockConfigEntry, edit_id: str | None = None
+) -> dict[str, Any]:
+    """Open the datapoint add form or select a saved row for editing."""
+    flow = hass.config_entries.flow
+    result = await _open_reconfigure(hass, entry)
+    result = await flow.async_configure(
+        result["flow_id"],
+        {"next_step_id": "datapoint_edit" if edit_id else "datapoint_add"},
+    )
+    if edit_id:
+        result = await flow.async_configure(
+            result["flow_id"], {"datapoint_id": edit_id}
+        )
+    return result
+
+
 class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
     """Provide native fixtures and stop the manager before Core and storage."""
 
@@ -137,10 +163,8 @@ class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
         for name in (
             "_unsub_timeouts",
             "_unsub_stale_refreshes",
-            "_unsub_homekit_settles",
-            "_unsub_temperature_mismatches",
-            "_homekit_settle_report_times",
-            "_temperature_mismatch_candidates",
+            "_pending_homekit_settles",
+            "_pending_temperature_mismatches",
             "_temperature_recovery",
             "_temperature_silence",
             "_watched_entity_ids",
@@ -355,10 +379,7 @@ class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
         }
 
     async def _open(self, entry: MockConfigEntry) -> dict[str, Any]:
-        return await self.hass.config_entries.flow.async_init(
-            DOMAIN,
-            context={"source": "reconfigure", "entry_id": entry.entry_id},
-        )
+        return await _open_reconfigure(self.hass, entry)
 
     async def _next(self, result: dict[str, Any], step: str) -> dict[str, Any]:
         return await self._submit(result, {"next_step_id": step})
@@ -373,6 +394,4 @@ class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
     async def _edit_row(
         self, entry: MockConfigEntry, datapoint_id: str
     ) -> dict[str, Any]:
-        """Open the options flow on the datapoint edit form for one saved row."""
-        result = await self._next(await self._open(entry), "datapoint_edit")
-        return await self._submit(result, {"datapoint_id": datapoint_id})
+        return await datapoint_form(self.hass, entry, edit_id=datapoint_id)

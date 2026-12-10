@@ -38,7 +38,6 @@ async def async_get_config_entry_diagnostics(
                     mapping.mapping_id
                 ),
                 "field_sources": dict(snapshot.provenance),
-                "degradation": list(snapshot.degradation),
                 "problem_reasons": list(degradation_problem_reasons(snapshot)),
                 "advisories": list(degradation_advisories(snapshot)),
                 "capabilities": {

@@ -666,6 +666,37 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
             ),
         )
 
+    async def test_reconfigure_preserves_homekit_climate_with_missing_device_link(
+        self,
+    ) -> None:
+        entry = self._add_mapping_entry()
+        self.registry.async_update_entity(self.homekit.entity_id, device_id=None)
+        await self.hass.async_block_till_done()
+
+        result = await self._next(await self._open(entry), "reconfigure_edit")
+        result = await self._submit(
+            result, {CONF_MAPPING_ID: self.mapping.mapping_id}
+        )
+        values = {
+            key: value
+            for key, value in _mapping_form_defaults(
+                self.hass, self.mapping.as_dict()
+            ).items()
+            if value is not None
+        }
+        result = await self._submit(result, values | {CONF_NAME: "Renamed zone"})
+
+        self.assertIs(FlowResultType.MENU, result["type"])
+        result = await self._next(result, "reconfigure_finish")
+        self.assertIs(FlowResultType.FORM, result["type"])
+        with patch.object(self.hass.config_entries, "async_schedule_reload"):
+            result = await self._submit(result, {})
+        self.assertEqual("reconfigure_successful", result["reason"])
+        self.assertEqual(
+            self.mapping.as_dict() | {CONF_NAME: "Renamed zone"},
+            entry.data[CONF_MAPPINGS][0],
+        )
+
     async def test_missing_ecobee_parent_preserves_saved_sources_only(self) -> None:
         co2 = self._ecobee_sensor(
             "configuration_co2", SensorDeviceClass.CO2, UnitOfRatio.PARTS_PER_MILLION

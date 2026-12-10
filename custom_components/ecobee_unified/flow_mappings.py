@@ -222,6 +222,8 @@ def _entity_reference(
     if platform == "homekit_controller" and (
         entry.device_id is None or dr.async_get(hass).async_get(entry.device_id) is None
     ):
+        if entry.id == preserve_reference:
+            return entry.id, None
         raise probatio.Invalid("homekit_device_required")
     return entry.id, entry
 

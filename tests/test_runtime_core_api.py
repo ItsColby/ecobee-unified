@@ -3857,7 +3857,7 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         )
         self.assertIn(
             "homekit_preset_unknown",
-            diagnostics["mappings"][0]["degradation"],
+            diagnostics["mappings"][0]["advisories"],
         )
         self.assertIn(
             "ecobee_vendor_context_unavailable",

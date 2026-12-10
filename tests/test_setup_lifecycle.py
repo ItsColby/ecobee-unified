@@ -15,7 +15,6 @@ from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import EntityPlatform
-from homeassistant.helpers.event import async_call_later
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -554,9 +553,10 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
             patch.object(
                 self.hass.config_entries, "async_forward_entry_setups", forward
             ),
+            # Keep deadlines pending so rollback owns their cancellation.
             patch(
                 "custom_components.ecobee_unified.manager.async_call_later",
-                side_effect=lambda *args: Mock(wraps=async_call_later(*args)),
+                side_effect=lambda *_: Mock(return_value=None),
             ),
         ):
             setup = asyncio.create_task(
@@ -575,9 +575,9 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
                     {"target_temperature": 22.0},
                     None,
                 )
+                source = self.hass.states.get(self.homekit_temperature.entity_id)
+                self.assertIsNotNone(source)
                 if deadline == "settle":
-                    source = self.hass.states.get(self.homekit_temperature.entity_id)
-                    self.assertIsNotNone(source)
                     self.hass.states.async_set(
                         source.entity_id, "21.2", source.attributes
                     )
@@ -585,14 +585,6 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
                     self.assertTrue(manager._homekit_settle_report_times)
                     self.assertTrue(manager._unsub_homekit_settles)
                 else:
-                    # Arm a fresh mismatch immediately before cancellation: startup
-                    # and command awaits may consume the prior 0.25-second deadline.
-                    source = self.hass.states.get(self.homekit_temperature.entity_id)
-                    self.assertIsNotNone(source)
-                    self.hass.states.async_set(
-                        source.entity_id, "20.1", source.attributes
-                    )
-                    manager.refresh_mapping(mapping.mapping_id)
                     self.assertTrue(manager._temperature_mismatch_candidates)
                     self.assertTrue(manager._unsub_temperature_mismatches)
                 self.assertTrue(manager._temperature_recovery)

@@ -192,7 +192,7 @@ def homekit_action_contract_valid(
     if entry.translation_key not in {None, "ecobee_mode"}:
         return False
     options = attributes.get("options", (entry.capabilities or {}).get("options"))
-    if not isinstance(options, list | tuple) or not 1 <= len(options) <= 3:
+    if not isinstance(options, list | tuple) or not options:
         return False
     if not all(isinstance(option, str) for option in options):
         return False

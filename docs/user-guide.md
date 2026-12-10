@@ -89,10 +89,12 @@ Target a **Unified climate**. Household schedules and automations stay in Home A
 | Change occupancy features | `ecobee_unified.set_occupancy_modes` | Boolean `auto_away`, `follow_me`, or both. Omitted policies stay untouched. |
 | Change comfort-profile participation | `ecobee_unified.set_sensors_used_in_climate` | `device_ids`, plus `preset_mode` when the current Ecobee climate mode is not the intended profile or cannot be read |
 
-Unified leaves duplicate vacation-name handling to Ecobee. Use the Ecobee
-writer's temperature unit and bounds, with heat at or below cool. Ecobee
-handles omitted endpoints and interprets times as sent. The action editor shows
-each field's limits and defaults.
+Unified leaves duplicate vacation-name handling to Ecobee. Follow the action
+editor's temperature-unit guidance and keep heat at or below cool. After
+changing Home Assistant's temperature unit, wait for the Ecobee climate to
+report in that unit before submitting a vacation. Ecobee handles omitted
+endpoints and interprets times as sent. The action editor shows each field's
+limits and defaults.
 
 Verify the chosen devices' thermostat association yourself. Unified normalizes
 `Home`, `Away`, and `Sleep` preset names and forwards other names.
@@ -178,11 +180,13 @@ profile identity, use HomeKit Current Mode, Ecobee `climate_mode`, or Beestat
 `profile_ref` where their meanings match. Ecobee `preset_mode` can describe a
 hold or event.
 
-Fallback follows the configured order and can be disabled. Missing, unknown,
-unavailable, invalid or expired observations remain visibly qualified. A
-source-age cutoff needs a reporting cadence or a deliberate silent-source guard;
-leave it zero for healthy quiet event sources. A source-specific cutoff can
-override the datapoint default. Neither setting refreshes an upstream source.
+Fallback follows the configured order and can be disabled. For an available
+datapoint, check its `source_statuses` attribute for per-source rejection reasons.
+For an unavailable datapoint, download the integration entry's diagnostics to
+see those reasons. A source-age cutoff needs a reporting cadence or a deliberate
+silent-source guard. Leave it zero for healthy quiet event sources. A
+source-specific cutoff can override the datapoint default. Neither setting
+refreshes an upstream source.
 
 For **current physical temperature**, set **Minimum accepted temperature** or
 **Maximum accepted temperature** in the datapoint's output unit. The limits

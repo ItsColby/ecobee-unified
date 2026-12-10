@@ -315,7 +315,6 @@ class CommandRunner(SourceReader):
     async def _command_slot(self, mapping_id: str) -> AsyncIterator[None]:
         """Keep FIFO dispatch while rejecting queued commands promptly on stop."""
 
-        self._require_command_admission()
         self._require_source_available(mapping_id)
         self._admitted_commands[mapping_id] += 1
         lock = self._command_locks[mapping_id]
@@ -323,7 +322,6 @@ class CommandRunner(SourceReader):
         stopped = create_task(self._stopped.wait())
         try:
             await wait((acquire, stopped), return_when=FIRST_COMPLETED)
-            self._require_command_admission()
             self._require_source_available(mapping_id)
             # Source events may still be queued. Read current registry/state
             # contracts after admission, before validating or tracking an effect.

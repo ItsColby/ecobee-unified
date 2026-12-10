@@ -200,13 +200,13 @@ class MappingManager(CommandRunner):
         )
         now = dt_util.utcnow()
         ages: dict[str, int | None] = {}
-        for source_name, cached_age in snapshot.source_ages.items():
+        for source_name in snapshot.source_health:
             reference = references[source_name]
             entity_id = self.resolve_entity_id(reference) if reference else None
             state = self.hass.states.get(entity_id) if entity_id else None
             ages[source_name] = (
                 _state_age_seconds(state.last_reported, now)
-                if cached_age is not None and state is not None
+                if source_name in snapshot.sources_with_age and state is not None
                 else None
             )
         return ages
@@ -279,7 +279,6 @@ class MappingManager(CommandRunner):
                 now=now,
                 report_times=report_times,
                 required_device_id=homekit_device_id,
-                require_matching_device=True,
             )
             if homekit_preset.health in {SourceHealth.HEALTHY, SourceHealth.UNKNOWN}:
                 homekit_preset_writable = homekit_action_contract_valid(
@@ -294,7 +293,8 @@ class MappingManager(CommandRunner):
             report_times=report_times,
             required_device_id=homekit_device_id,
         )
-        temperature_silent = self._temperature_silent(mapping, homekit_temperature, now)
+        silence_at = self._temperature_silence_at(mapping, homekit_temperature)
+        temperature_silent = silence_at is not None and now >= silence_at
         if temperature_silent:
             assert homekit_temperature is not None
             homekit_temperature = replace(
@@ -361,12 +361,11 @@ class MappingManager(CommandRunner):
             self._subscribe_state_reports()
             snapshot = replace(snapshot, command=self._tracker.summary(mapping_id))
         self._snapshots[mapping_id] = snapshot
-        silence = self._temperature_silence.get(mapping_id)
         self._schedule_stale_refresh(
             mapping_id,
             (ecobee, *cloud_sensors),
             ecobee_stale_seconds,
-            silence.deadline(now) if silence else None,
+            None if temperature_silent else silence_at,
             now,
         )
         self._refresh_mapping_issue(mapping)
@@ -619,17 +618,17 @@ class MappingManager(CommandRunner):
             report_times=None,
             required_device_id=self._source_device_id(mapping.homekit_entity),
         )
-        self._temperature_silent(mapping, precise, now)
+        self._temperature_silence_at(mapping, precise)
         self._temperature_silence.setdefault(
             mapping.mapping_id, TemperatureSilence()
         ).climate_changed(
             self._temperature_source_identity(mapping), new_state.last_updated
         )
 
-    def _temperature_silent(
-        self, mapping: MappingConfig, precise: RawSource | None, now: datetime
-    ) -> bool:
-        """Return whether a precise sensor's value stopped following the climate."""
+    def _temperature_silence_at(
+        self, mapping: MappingConfig, precise: RawSource | None
+    ) -> datetime | None:
+        """Return the eligibility boundary for the current usable precise sensor."""
 
         silence = self._temperature_silence.get(mapping.mapping_id)
         if (
@@ -638,14 +637,13 @@ class MappingManager(CommandRunner):
             or not precise.usable
             or mapping.homekit_temperature_entity is None
         ):
-            return False
+            return None
         entity_id = self.resolve_entity_id(mapping.homekit_temperature_entity)
         state = self.hass.states.get(entity_id) if entity_id else None
-        return silence.silent(
+        return silence.eligibility_at(
             self._temperature_source_identity(mapping),
             # A re-report of an unchanged value is not an answer.
             state.last_changed if state is not None else None,
-            now,
         )
 
     def _temperature_source_entry_id(self, mapping: MappingConfig) -> str | None:
@@ -737,6 +735,9 @@ class MappingManager(CommandRunner):
         )
 
     def _require_source_available(self, mapping_id: str) -> None:
+        """Require an active manager and a source outside recovery."""
+
+        self._require_command_admission()
         if (
             self._homekit_entry_id(self._mapping_by_id[mapping_id])
             in self._reloading_sources
@@ -761,6 +762,12 @@ class MappingManager(CommandRunner):
             and snapshot.source_health.get("homekit_temperature") is SourceHealth.STALE
         )
 
+    def _is_silent_temperature_source(
+        self, mapping: MappingConfig, source_entry_id: str
+    ) -> bool:
+        owns_pair = self._temperature_source_entry_id(mapping) == source_entry_id
+        return owns_pair and self._temperature_source_is_silent(mapping.mapping_id)
+
     async def async_repair_temperature_source(
         self, mapping_id: str, source_entry_id: str
     ) -> str:
@@ -769,9 +776,7 @@ class MappingManager(CommandRunner):
         mapping = self._mapping_by_id.get(mapping_id)
         if self._stopped.is_set() or mapping is None:
             return "source_entry_missing"
-        if self._temperature_source_entry_id(mapping) != source_entry_id:
-            return "source_entry_missing"
-        if not self._temperature_source_is_silent(mapping_id):
+        if not self._is_silent_temperature_source(mapping, source_entry_id):
             return "source_entry_missing"
         task = self._temperature_reload_tasks.get(source_entry_id)
         if task is None:
@@ -799,11 +804,7 @@ class MappingManager(CommandRunner):
             if self._stopped.is_set():
                 return "source_entry_missing"
             self.refresh_mapping(mapping.mapping_id)
-            if self._temperature_source_entry_id(
-                mapping
-            ) != source_entry_id or not self._temperature_source_is_silent(
-                mapping.mapping_id
-            ):
+            if not self._is_silent_temperature_source(mapping, source_entry_id):
                 return "source_entry_missing"
             if self._source_has_commands(source_entry_id):
                 return "source_busy"
@@ -985,12 +986,8 @@ class MappingManager(CommandRunner):
             if (registry_entry := registry.async_get(entity_id)) is not None
             and registry_entry.device_id is not None
         }
-        self._unsub_state = (
-            async_track_state_change_event(
-                self.hass, entity_ids, self._handle_state_event
-            )
-            if entity_ids
-            else None
+        self._unsub_state = async_track_state_change_event(
+            self.hass, entity_ids, self._handle_state_event
         )
         self._subscribe_state_reports()
 
@@ -1015,12 +1012,8 @@ class MappingManager(CommandRunner):
                 and (resolved := self.resolve_entity_id(reference))
             ):
                 observed_entity_ids.add(resolved)
-        self._unsub_state_report = (
-            async_track_state_report_event(
-                self.hass, observed_entity_ids, self._handle_state_report_event
-            )
-            if observed_entity_ids
-            else None
+        self._unsub_state_report = async_track_state_report_event(
+            self.hass, observed_entity_ids, self._handle_state_report_event
         )
 
     def _sync_helper_device_links(self) -> None:

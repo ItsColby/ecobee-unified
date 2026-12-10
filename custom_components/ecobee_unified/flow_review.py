@@ -164,8 +164,7 @@ def _reconfigure_summary(
             previous, current = before.get(key), after.get(key)
             if previous == current:
                 continue
-            row = current if current is not None else previous
-            assert row is not None
+            row = current if current is not None else before[key]
             action = (
                 "Added"
                 if previous is None

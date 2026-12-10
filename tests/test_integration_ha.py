@@ -100,6 +100,19 @@ async def test_config_flow_creates_two_explicit_mappings(
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         {
+            CONF_NAME: "  zone a  ",
+            CONF_HOMEKIT_ENTITY: hk_b.entity_id,
+            CONF_ECOBEE_ENTITY: ec_b.entity_id,
+            CONF_ADD_ANOTHER: False,
+        },
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "mapping"
+    assert result["errors"]["base"] == "duplicate_mapping_name"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
             CONF_NAME: "Zone B",
             CONF_HOMEKIT_ENTITY: hk_b.entity_id,
             CONF_ECOBEE_ENTITY: ec_b.entity_id,

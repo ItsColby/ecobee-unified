@@ -590,7 +590,7 @@ class SnapshotTests(unittest.TestCase):
             snapshot.source_health["co2"],
         )
         self.assertNotIn("voc", snapshot.source_health)
-        self.assertNotIn("voc", snapshot.source_ages)
+        self.assertNotIn("voc", snapshot.sources_with_age)
         self.assertEqual(CommandStatus.PENDING, snapshot.command.status)
 
     def test_optional_health_distinguishes_unconfigured_from_missing(self) -> None:
@@ -602,9 +602,9 @@ class SnapshotTests(unittest.TestCase):
         )
 
         self.assertNotIn("homekit_preset", snapshot.source_health)
-        self.assertNotIn("homekit_preset", snapshot.source_ages)
+        self.assertNotIn("homekit_preset", snapshot.sources_with_age)
         self.assertEqual(SourceHealth.MISSING, snapshot.source_health["co2"])
-        self.assertIsNone(snapshot.source_ages["co2"])
+        self.assertNotIn("co2", snapshot.sources_with_age)
 
     def test_optional_health_preserves_unknown_state(self) -> None:
         snapshot = build_snapshot(

@@ -56,6 +56,15 @@ _PLATFORMS = frozenset(
 _DURATION_SECONDS = {"s": 1, "min": 60, "h": 3600, "d": 86400}
 _TEXT_LIMIT = 255
 _ECOBEE_MANUFACTURERS = frozenset({"ecobee", "ecobee inc", "ecobee inc."})
+_CLIMATE_ATTRIBUTES: dict[str, tuple[DatapointKind, str | None]] = {
+    "current_temperature": ("temperature", None),
+    "current_humidity": ("humidity", "%"),
+    "humidity": ("humidity", "%"),
+    "fan_min_on_time": ("duration", "min"),
+    "climate_mode": ("profile", None),
+    "equipment_running": ("text", None),
+    "hvac_action": ("text", None),
+}
 
 
 def _text(value: Any, reason: str) -> str:
@@ -192,7 +201,7 @@ def _validate_accepted_range(config: DatapointConfig) -> None:
     ):
         raise ValueError("accepted_range_not_supported")
     assert config.unit is not None
-    # Compare in the declared unit so conversion roundoff cannot reject -459.67°F.
+    # See _numeric_value for why the comparison uses the declared unit.
     absolute_zero = ABSOLUTE_ZERO[config.unit]
     for field in ("minimum_value", "maximum_value"):
         raw = getattr(config, field)
@@ -610,21 +619,14 @@ def _profile_representation(
     raise ValueError("invalid_profile_source")
 
 
-def _known_climate_attributes(
-    entry: er.RegistryEntry,
-) -> dict[str, tuple[str, str | None]]:
-    if entry.domain != "climate":
-        return {}
-    return {
-        "current_temperature": ("temperature", None),
-        "current_humidity": ("humidity", "%"),
-        "humidity": ("humidity", "%"),
-        "fan_min_on_time": ("duration", "min"),
-        "climate_mode": ("profile", None),
-        "preset_mode": ("text" if entry.platform == "ecobee" else "profile", None),
-        "equipment_running": ("text", None),
-        "hvac_action": ("text", None),
-    }
+def _known_climate_attribute(
+    entry: er.RegistryEntry, attribute: str | None
+) -> tuple[DatapointKind, str | None] | None:
+    if entry.domain != "climate" or attribute is None:
+        return None
+    if attribute == "preset_mode":
+        return ("text" if entry.platform == "ecobee" else "profile", None)
+    return _CLIMATE_ATTRIBUTES.get(attribute)
 
 
 def _attribute_metadata(
@@ -637,9 +639,8 @@ def _attribute_metadata(
     if config.kind == "configured_membership":
         _membership_metadata(entry, binding)
         return None
-    known = _known_climate_attributes(entry)
-    if binding.attribute in known:
-        kind, unit = known[binding.attribute]
+    if known := _known_climate_attribute(entry, binding.attribute):
+        kind, unit = known
         if config.kind != kind:
             raise ValueError("source_attribute_semantic_mismatch")
         if kind == "temperature":
@@ -831,12 +832,10 @@ def _numeric_value(config: DatapointConfig, number: float, unit: str | None) -> 
         assert unit is not None and config.unit is not None
         if number < 0:
             raise ValueError("invalid_duration")
-        if (
-            config.semantic == "minimum_fan_runtime_per_hour"
-            and number * _DURATION_SECONDS[unit] > 3600
-        ):
+        seconds = number * _DURATION_SECONDS[unit]
+        if config.semantic == "minimum_fan_runtime_per_hour" and seconds > 3600:
             raise ValueError("invalid_fan_runtime")
-        number = number * _DURATION_SECONDS[unit] / _DURATION_SECONDS[config.unit]
+        number = seconds / _DURATION_SECONDS[config.unit]
     if not isfinite(number):
         raise ValueError("invalid_number")
     return number
@@ -959,12 +958,9 @@ class DatapointManager:
         self._devices = {
             entry.device_id for entry in entries.values() if entry.device_id
         }
-        if self._entities:
-            self._state_unsub.append(
-                async_track_state_change_event(
-                    self.hass, self._entities, self._state_event
-                )
-            )
+        self._state_unsub.append(
+            async_track_state_change_event(self.hass, self._entities, self._state_event)
+        )
         freshness_entities = {
             entry.entity_id
             for config in self.configs
@@ -972,12 +968,11 @@ class DatapointManager:
             if _source_max_age(config, binding)
             if (entry := entries.get(binding.entity)) is not None
         }
-        if freshness_entities:
-            self._state_unsub.append(
-                async_track_state_report_event(
-                    self.hass, freshness_entities, self._report_event
-                )
+        self._state_unsub.append(
+            async_track_state_report_event(
+                self.hass, freshness_entities, self._report_event
             )
+        )
 
     @callback
     def _state_event(self, event: Event[EventStateChangedData]) -> None:

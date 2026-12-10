@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from homeassistant import setup as ha_setup
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE, EntityStateAttribute
-from homeassistant.core import ServiceCall
+from homeassistant.core import ServiceCall, async_noop
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import Entity
@@ -596,6 +596,7 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
                 ):
                     unsubscribe = getattr(manager, name)
                     self.assertIsNotNone(unsubscribe, name)
+                    self.assertIsNot(async_noop, unsubscribe, name)
                     setattr(manager, name, Mock(wraps=unsubscribe))
                 subscriptions = [
                     manager._unsub_state,

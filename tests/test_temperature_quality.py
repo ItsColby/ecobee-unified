@@ -13,7 +13,6 @@ from custom_components.ecobee_unified.temperature_quality import (
 
 IDENTITY = ("climate_registry_id", "device_id", "sensor_registry_id", "device_id")
 START = datetime(2026, 9, 28, 23, 49, tzinfo=UTC)
-LATER = START + timedelta(hours=1)
 
 
 class TemperatureRecoveryTests(unittest.TestCase):
@@ -67,26 +66,28 @@ class TemperatureRecoveryTests(unittest.TestCase):
 
 
 class TemperatureSilenceTests(unittest.TestCase):
-    def test_two_unanswered_climate_changes_mark_the_sensor_silent(self) -> None:
+    def test_two_unanswered_climate_changes_establish_silence_eligibility(self) -> None:
         silence = TemperatureSilence()
         first = START + timedelta(minutes=5)
         # The precise report of this pair arrives just before the climate write.
         precise = first - timedelta(milliseconds=5)
         silence.climate_changed(IDENTITY, first)
-        self.assertFalse(silence.silent(IDENTITY, precise, LATER))
+        self.assertIsNone(silence.eligibility_at(IDENTITY, precise))
         silence.climate_changed(IDENTITY, START + timedelta(minutes=20))
-        self.assertTrue(silence.silent(IDENTITY, precise, LATER))
+        self.assertEqual(
+            first + timedelta(seconds=60), silence.eligibility_at(IDENTITY, precise)
+        )
 
     def test_more_unanswered_changes_cannot_postpone_silence(self) -> None:
         silence = TemperatureSilence()
         first = START + timedelta(minutes=5)
-        for seconds in (0, 1, 30, 59, 60, 89, 119, 149, 179):
-            now = first + timedelta(seconds=seconds)
-            silence.climate_changed(IDENTITY, now)
+        silence.climate_changed(IDENTITY, first)
+        for seconds in (10, 30, 59, 60, 89, 119, 149, 179):
+            silence.climate_changed(IDENTITY, first + timedelta(seconds=seconds))
             self.assertLessEqual(len(silence.changes), 2)
-            self.assertEqual(seconds >= 60, silence.silent(IDENTITY, START, now))
-            if 0 < seconds < 60:
-                self.assertEqual(first + timedelta(seconds=60), silence.deadline(now))
+            self.assertEqual(
+                first + timedelta(seconds=60), silence.eligibility_at(IDENTITY, START)
+            )
 
     def test_precise_answer_preserves_only_unanswered_pending_evidence(self) -> None:
         silence = TemperatureSilence()
@@ -94,42 +95,38 @@ class TemperatureSilenceTests(unittest.TestCase):
         for seconds in (0, 30, 45):
             silence.climate_changed(IDENTITY, first + timedelta(seconds=seconds))
         answer = first + timedelta(seconds=15)
-        self.assertFalse(
-            silence.silent(IDENTITY, answer, first + timedelta(seconds=50))
-        )
+        self.assertIsNone(silence.eligibility_at(IDENTITY, answer))
         self.assertEqual([first + timedelta(seconds=30)], silence.changes)
         for seconds in (50, 59, 70):
             silence.climate_changed(IDENTITY, first + timedelta(seconds=seconds))
         self.assertEqual(
             first + timedelta(seconds=90),
-            silence.deadline(first + timedelta(seconds=70)),
+            silence.eligibility_at(IDENTITY, answer),
         )
-        self.assertFalse(
-            silence.silent(IDENTITY, answer, first + timedelta(seconds=89))
-        )
-        self.assertTrue(silence.silent(IDENTITY, answer, first + timedelta(seconds=90)))
         answered = first + timedelta(seconds=91)
-        self.assertFalse(silence.silent(IDENTITY, answered, answered))
-        self.assertIsNone(silence.deadline(answered))
+        self.assertIsNone(silence.eligibility_at(IDENTITY, answered))
         silence.climate_changed(IDENTITY, first + timedelta(minutes=2))
-        self.assertFalse(silence.silent(IDENTITY, answered, LATER))
+        self.assertIsNone(silence.eligibility_at(IDENTITY, answered))
 
     def test_source_replacement_and_reset_require_fresh_evidence(self) -> None:
         silence = TemperatureSilence()
         silence.climate_changed(IDENTITY, START + timedelta(minutes=5))
         silence.climate_changed(IDENTITY, START + timedelta(minutes=20))
         replacement = (*IDENTITY[:2], "replacement_registry_id", "device_id")
-        self.assertFalse(silence.silent(replacement, START, LATER))
-        silence.climate_changed(replacement, START + timedelta(minutes=25))
-        self.assertFalse(silence.silent(replacement, START, LATER))
+        self.assertIsNone(silence.eligibility_at(replacement, START))
+        first = START + timedelta(minutes=25)
+        silence.climate_changed(replacement, first)
+        self.assertIsNone(silence.eligibility_at(replacement, START))
         silence.climate_changed(replacement, START + timedelta(minutes=30))
-        self.assertTrue(silence.silent(replacement, START, LATER))
+        self.assertEqual(
+            first + timedelta(seconds=60), silence.eligibility_at(replacement, START)
+        )
         silence.reset()
-        self.assertFalse(silence.silent(replacement, START, LATER))
+        self.assertIsNone(silence.eligibility_at(replacement, START))
 
     def test_unresolved_association_records_nothing(self) -> None:
         silence = TemperatureSilence()
         silence.climate_changed(None, START + timedelta(minutes=5))
         silence.climate_changed(None, START + timedelta(minutes=20))
-        self.assertFalse(silence.silent(None, START, LATER))
-        self.assertFalse(silence.silent(IDENTITY, START, LATER))
+        self.assertIsNone(silence.eligibility_at(None, START))
+        self.assertIsNone(silence.eligibility_at(IDENTITY, START))

@@ -114,6 +114,7 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
             ["celsius", "fahrenheit"],
             ["home", "vacation"],
             ["Home", "home"],
+            ["home", "sleep", "away", "vacation"],
             [],
             None,
         ):
@@ -126,7 +127,7 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
                 ):
                     _mapping_from_input(self.hass, self._mapping_input())
         self.hass.states.async_set(
-            self.preset.entity_id, "unknown", {"options": ["home", "sleep", "away"]}
+            self.preset.entity_id, "unknown", {"options": ["Home", "SLEEP", "away"]}
         )
         mapping = _mapping_from_input(self.hass, self._mapping_input())
         self.assertEqual(self.preset.id, mapping[CONF_HOMEKIT_PRESET_ENTITY])

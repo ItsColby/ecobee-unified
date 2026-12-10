@@ -328,8 +328,12 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                         self._assert_stopped()
                         self.assertFalse(recovery.done())
                         self.assertFalse(stop.done())
-                        with self.assertRaises(ServiceValidationError):
+                        self.assertIn(source.entry_id, self.manager._reloading_sources)
+                        with self.assertRaises(ServiceValidationError) as error:
                             await self._command("standard")
+                        self.assertEqual(
+                            "command_unavailable", error.exception.translation_key
+                        )
                         with patch(
                             "custom_components.ecobee_unified.manager.async_dispatcher_send"
                         ) as publish:
@@ -415,6 +419,9 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
         for kind in kinds:
             self._register_writer(kind, writer)
         await self.manager.async_stop()
+        with self.assertRaises(ServiceValidationError) as error:
+            self.manager._require_source_available("mapping_a")
+        self.assertEqual("command_unavailable", error.exception.translation_key)
         for kind in kinds:
             with self.subTest(kind=kind), self.assertRaises(ServiceValidationError):
                 await self._command(kind)
@@ -667,8 +674,11 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                         stop_task = asyncio.create_task(self.manager.async_stop())
                         await asyncio.wait_for(asyncio.shield(stop_task), timeout=1)
                         self.assertFalse(active.done())
-                        with self.assertRaises(ServiceValidationError):
+                        with self.assertRaises(ServiceValidationError) as error:
                             await asyncio.wait_for(queued, 1)
+                        self.assertEqual(
+                            "command_unavailable", error.exception.translation_key
+                        )
                         self._assert_stopped()
                         if kind != "notification":
                             self.assertIs(

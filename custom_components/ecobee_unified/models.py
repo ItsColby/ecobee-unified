@@ -250,7 +250,7 @@ class NormalizedSnapshot:
     co2: float | None
     voc: float | None
     source_health: Mapping[str, SourceHealth]
-    source_ages: Mapping[str, int | None]
+    sources_with_age: frozenset[str]
     provenance: Mapping[str, str]
     confirmation_values: Mapping[str, Any]
     degradation: tuple[str, ...]
@@ -520,7 +520,7 @@ def build_snapshot(
         ecobee, source_name="ecobee"
     )
 
-    source_health, source_ages = _source_diagnostics(
+    source_health, sources_with_age = _source_diagnostics(
         homekit,
         ecobee,
         (
@@ -624,7 +624,7 @@ def build_snapshot(
         co2=_optional_source_number(co2),
         voc=_optional_source_number(voc),
         source_health=source_health,
-        source_ages=source_ages,
+        sources_with_age=sources_with_age,
         provenance=MappingProxyType(provenance),
         confirmation_values=MappingProxyType(
             _confirmation_values(homekit, ecobee, preset_mode, minimum_fan_runtime)
@@ -1141,21 +1141,17 @@ def _source_diagnostics(
     homekit: RawSource,
     ecobee: RawSource,
     optional_sources: tuple[tuple[str, RawSource | None], ...],
-) -> tuple[Mapping[str, SourceHealth], Mapping[str, int | None]]:
-    source_health = {
-        "homekit": homekit.health,
-        "ecobee": ecobee.health,
-    }
-    source_ages = {
-        "homekit": homekit.age_seconds,
-        "ecobee": ecobee.age_seconds,
-    }
-    for source_name, source in optional_sources:
+) -> tuple[Mapping[str, SourceHealth], frozenset[str]]:
+    source_health: dict[str, SourceHealth] = {}
+    sources_with_age: set[str] = set()
+    for source_name, source in (
+        ("homekit", homekit),
+        ("ecobee", ecobee),
+        *optional_sources,
+    ):
         if source is None:
             continue
         source_health[source_name] = source.health
-        source_ages[source_name] = source.age_seconds
-    return (
-        MappingProxyType(source_health),
-        MappingProxyType(source_ages),
-    )
+        if source.age_seconds is not None:
+            sources_with_age.add(source_name)
+    return MappingProxyType(source_health), frozenset(sources_with_age)

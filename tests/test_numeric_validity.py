@@ -23,8 +23,8 @@ from custom_components.ecobee_unified.models import (
     homekit_temperature_agrees,
 )
 from custom_components.ecobee_unified.source_contracts import (
-    AIR_QUALITY_SENSOR_CONTRACTS,
-    sensor_contract_valid,
+    SOURCE_ROLES,
+    SensorContract,
 )
 
 from .runtime_fixture import CoreRuntimeTestCase
@@ -284,6 +284,7 @@ class NumericBoundaryTests(CoreRuntimeTestCase):
         )
         manager = MappingManager(self.hass, "entry_numeric", (mapping,), {})
         self.addAsyncCleanup(manager.async_stop)
+        await manager.async_start()
         for state, unit, homekit_temperature, expected in (
             ("0", "K", -460.0, -459.67),
             ("-0.01", "K", 74.0, None),
@@ -302,7 +303,8 @@ class NumericBoundaryTests(CoreRuntimeTestCase):
                     self._attributes(homekit_temperature)
                     | {"unit_of_measurement": "°F"},
                 )
-                manager.refresh_mapping(mapping.mapping_id, homekit_pair_settled=True)
+                await self.hass.async_block_till_done()
+                await self._settle_temperature()
                 snapshot = manager.snapshot(mapping.mapping_id)
                 self.assertIs(
                     SourceHealth.HEALTHY, snapshot.source_health["homekit_temperature"]
@@ -329,22 +331,23 @@ class NumericBoundaryTests(CoreRuntimeTestCase):
             "42",
             {"device_class": "aqi", "unit_of_measurement": []},
         )
-        self.assertFalse(
-            sensor_contract_valid(
-                self.hass, self.ecobee_aqi.id, AIR_QUALITY_SENSOR_CONTRACTS["aqi"]
-            )
-        )
+        validate = SOURCE_ROLES["ecobee_aqi_entity"].validator
+        assert validate is not None
+        self.assertFalse(validate(self.hass, self.ecobee_aqi.id))
 
     async def test_air_quality_admission_and_projection_share_numeric_bounds(
         self,
     ) -> None:
         for name, states in (
-            ("aqi", ("0", "42.5", "-1", "inf", "unknown", "unavailable")),
-            ("co2", ("42.5", "-1", "inf")),
-            ("voc", ("0", "-1", "inf", "NaN", "unknown", "unavailable")),
+            ("ecobee_aqi_entity", ("0", "42.5", "-1", "inf", "unknown", "unavailable")),
+            ("ecobee_co2_entity", ("42.5", "-1", "inf")),
+            ("ecobee_voc_entity", ("0", "-1", "inf", "NaN", "unknown", "unavailable")),
         ):
-            contract = AIR_QUALITY_SENSOR_CONTRACTS[name]
-            field = "air_quality_index" if name == "aqi" else name
+            role = SOURCE_ROLES[name]
+            contract = role.validator
+            field = role.health_key
+            assert isinstance(contract, SensorContract)
+            assert field is not None
             outcomes = {
                 "0": (True, 0.0),
                 "42.5": (True, 42.5),
@@ -367,10 +370,12 @@ class NumericBoundaryTests(CoreRuntimeTestCase):
                     )
                     self.assertEqual(
                         admitted,
-                        sensor_contract_valid(self.hass, self.ecobee_aqi.id, contract),
+                        contract(self.hass, self.ecobee_aqi.id),
                     )
                     source = RawSource(state, health=SourceHealth.HEALTHY)
-                    snapshot = build_snapshot(climate(), climate(), **{field: source})
+                    snapshot = build_snapshot(
+                        climate(), climate(), cloud_sensors={field: source}
+                    )
                     self.assertEqual(projected, getattr(snapshot, field))
 
     async def test_voc_live_unit_and_quantity_override_native_registry_metadata(

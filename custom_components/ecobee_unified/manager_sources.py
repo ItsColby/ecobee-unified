@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime
 from typing import Literal
@@ -40,12 +40,12 @@ from .models import (
     finite_temperature,
 )
 from .source_contracts import (
-    AIR_QUALITY_SENSOR_CONTRACTS,
+    SOURCE_ROLES,
     PhysicalIdentityStatus,
+    SensorContract,
     climate_temperature_unit,
     homekit_action_contract_valid,
     physical_identity_status,
-    sensor_contract_valid,
     temperature_source_unit,
 )
 
@@ -66,10 +66,10 @@ def _state_age_seconds(last_reported: datetime, now: datetime) -> int:
 class SourceReader:
     """Read mapped sources and derive their health without owning subscriptions."""
 
-    hass: HomeAssistant
-    _mapping_by_id: dict[str, MappingConfig]
+    def __init__(self, hass: HomeAssistant) -> None:
+        self.hass = hass
 
-    def _climate_raw_source(
+    def climate_raw_source(
         self,
         entity_reference: str,
         stale_seconds: int | None,
@@ -78,7 +78,7 @@ class SourceReader:
         report_times: Mapping[str, datetime] | None,
         required_device_id: str | Sentinel | None = Undefined,
     ) -> RawSource:
-        source = self._raw_source(
+        source = self.raw_source(
             entity_reference,
             stale_seconds,
             now=now,
@@ -90,10 +90,10 @@ class SourceReader:
             source, attributes={**source.attributes, ATTR_UNIT_OF_MEASUREMENT: unit}
         )
 
-    def _air_quality_raw_source(
+    def air_quality_raw_source(
         self,
         entity_reference: str | None,
-        contract_name: str,
+        contract: SensorContract,
         stale_seconds: int,
         *,
         now: datetime,
@@ -103,7 +103,7 @@ class SourceReader:
     ) -> RawSource | None:
         if not entity_reference:
             return None
-        source = self._raw_source(
+        source = self.raw_source(
             entity_reference,
             stale_seconds,
             now=now,
@@ -111,17 +111,12 @@ class SourceReader:
             required_device_id=required_device_id,
         )
         if source.usable and (
-            not physical_identity_proven
-            or not sensor_contract_valid(
-                self.hass,
-                entity_reference,
-                AIR_QUALITY_SENSOR_CONTRACTS[contract_name],
-            )
+            not physical_identity_proven or not contract(self.hass, entity_reference)
         ):
-            return self._invalid_source(source)
+            return self.invalid_source(source)
         return source
 
-    def _temperature_raw_source(
+    def temperature_raw_source(
         self,
         entity_reference: str | None,
         homekit: RawSource,
@@ -134,7 +129,7 @@ class SourceReader:
 
         if entity_reference is None:
             return None
-        source = self._raw_source(
+        source = self.raw_source(
             entity_reference,
             None,
             now=now,
@@ -152,11 +147,11 @@ class SourceReader:
             ATTR_UNIT_OF_MEASUREMENT, self.hass.config.units.temperature_unit
         )
         if source_unit is None:
-            return self._invalid_source(source)
+            return self.invalid_source(source)
         try:
             target_unit_enum = UnitOfTemperature(str(target_unit))
         except ValueError:
-            return self._invalid_source(source)
+            return self.invalid_source(source)
         value = finite_temperature(value, source_unit)
         converted = (
             None
@@ -168,7 +163,7 @@ class SourceReader:
         )
         return replace(source, state=str(converted) if converted is not None else None)
 
-    def _raw_source(
+    def raw_source(
         self,
         entity_reference: str,
         stale_seconds: int | None,
@@ -213,11 +208,11 @@ class SourceReader:
         )
 
     @staticmethod
-    def _invalid_source(source: RawSource) -> RawSource:
+    def invalid_source(source: RawSource) -> RawSource:
         return replace(source, state=None, health=SourceHealth.UNAVAILABLE)
 
     @staticmethod
-    def _confirmation_reference(
+    def confirmation_reference(
         mapping: MappingConfig, operation: str | None
     ) -> str | None:
         """Return the one source allowed to confirm the pending operation."""
@@ -230,7 +225,7 @@ class SourceReader:
             return None
         return mapping.ecobee_entity if operation is not None else None
 
-    def _source_device_id(self, entity_reference: str) -> str | None:
+    def source_device_id(self, entity_reference: str) -> str | None:
         registry_entry = er.async_get(self.hass).async_get(entity_reference)
         if (
             registry_entry is None
@@ -240,7 +235,7 @@ class SourceReader:
             return None
         return registry_entry.device_id
 
-    def _writer_entity_id(
+    def writer_entity_id(
         self,
         entity_reference: str | None,
         *,
@@ -259,7 +254,7 @@ class SourceReader:
             return registry_entry.entity_id
         return None
 
-    def _homekit_action_writer(
+    def homekit_action_writer(
         self, mapping: MappingConfig, role: Literal["preset", "clear_hold"]
     ) -> str | None:
         reference = (
@@ -269,8 +264,8 @@ class SourceReader:
         )
         if not reference:
             return None
-        entity_id = self._writer_entity_id(
-            reference, required_device_id=self._source_device_id(mapping.homekit_entity)
+        entity_id = self.writer_entity_id(
+            reference, required_device_id=self.source_device_id(mapping.homekit_entity)
         )
         if entity_id is not None and homekit_action_contract_valid(
             self.hass, reference, role
@@ -279,11 +274,10 @@ class SourceReader:
         return None
 
     def ecobee_sensor_devices_valid(
-        self, mapping_id: str, device_ids: list[str]
+        self, mapping: MappingConfig, device_ids: list[str]
     ) -> bool:
         """Prove selected sensor devices belong to the mapped Ecobee account."""
 
-        mapping = self._mapping_by_id[mapping_id]
         source_entry = er.async_get(self.hass).async_get(mapping.ecobee_entity)
         source_config_entry_id = source_entry.config_entry_id if source_entry else None
         if source_config_entry_id is None:
@@ -296,7 +290,7 @@ class SourceReader:
             for device_id in device_ids
         )
 
-    def _refresh_mapping_issue(self, mapping: MappingConfig) -> None:
+    def refresh_mapping_issue(self, mapping: MappingConfig) -> None:
         invalid, homekit_device_id, ecobee_device_id = self._required_source_issues(
             mapping
         )
@@ -326,8 +320,8 @@ class SourceReader:
     ) -> tuple[list[str], str | None, str | None]:
         registry = er.async_get(self.hass)
         homekit_entry = registry.async_get(mapping.homekit_entity)
-        homekit_device_id = self._source_device_id(mapping.homekit_entity)
-        ecobee_device_id = self._source_device_id(mapping.ecobee_entity)
+        homekit_device_id = self.source_device_id(mapping.homekit_entity)
+        ecobee_device_id = self.source_device_id(mapping.ecobee_entity)
         invalid = []
         if homekit_entry is None:
             invalid.append("homekit")
@@ -361,61 +355,13 @@ class SourceReader:
     ) -> list[str]:
         registry = er.async_get(self.hass)
         invalid: list[str] = []
-        hass = self.hass
-
-        def air_quality(name: str) -> Callable[[str], bool]:
-            contract = AIR_QUALITY_SENSOR_CONTRACTS[name]
-            return lambda ref: sensor_contract_valid(hass, ref, contract)
-
-        optional_sources: tuple[
-            tuple[str, str | None, str | None, Callable[[str], bool] | None], ...
-        ] = (
-            (
-                "HomeKit preset",
-                mapping.homekit_preset_entity,
-                homekit_device_id,
-                lambda ref: homekit_action_contract_valid(hass, ref, "preset"),
-            ),
-            (
-                "HomeKit clear hold",
-                mapping.homekit_clear_hold_entity,
-                homekit_device_id,
-                lambda ref: homekit_action_contract_valid(hass, ref, "clear_hold"),
-            ),
-            (
-                "HomeKit temperature",
-                mapping.homekit_temperature_entity,
-                homekit_device_id,
-                lambda ref: temperature_source_unit(hass, ref) is not None,
-            ),
-            (
-                "Ecobee air quality",
-                mapping.ecobee_aqi_entity,
-                ecobee_device_id,
-                air_quality("aqi"),
-            ),
-            (
-                "Ecobee carbon dioxide",
-                mapping.ecobee_co2_entity,
-                ecobee_device_id,
-                air_quality("co2"),
-            ),
-            (
-                "Ecobee volatile organic compounds",
-                mapping.ecobee_voc_entity,
-                ecobee_device_id,
-                air_quality("voc"),
-            ),
-            (
-                "Ecobee notification",
-                mapping.ecobee_notify_entity,
-                ecobee_device_id,
-                None,
-            ),
-        )
-        for label, reference, required_device_id, valid in optional_sources:
-            if not reference:
+        devices = {"homekit": homekit_device_id, "ecobee": ecobee_device_id}
+        for key, role in SOURCE_ROLES.items():
+            label = role.repair_label
+            reference = getattr(mapping, key)
+            if label is None or not reference:
                 continue
+            required_device_id = devices[role.side]
             entry = registry.async_get(reference)
             if entry is None:
                 invalid.append(label)
@@ -425,6 +371,8 @@ class SourceReader:
                 required_device_id is not None and entry.device_id != required_device_id
             ):
                 invalid.append(f"{label} association")
-            elif valid is not None and not valid(reference):
+            elif role.validator is not None and not role.validator(
+                self.hass, reference
+            ):
                 invalid.append(label)
         return invalid

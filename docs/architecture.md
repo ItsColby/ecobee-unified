@@ -9,10 +9,15 @@ have independent source contracts.**
 The [config flow](../custom_components/ecobee_unified/config_flow.py) uses one
 hub entry without subentries so duplicate checks and reconfiguration share a
 transaction. The [manager](../custom_components/ecobee_unified/manager.py) owns
-each mapping's immutable snapshot, command lock and revision, deadlines and
-temperature-recovery evidence. Entities read the snapshot without I/O and
-update through the dispatcher on source changes, reports, registry events and
-deadlines, with platform polling disabled.
+each mapping's immutable snapshot, subscriptions and source deadlines. Its
+[command service](../custom_components/ecobee_unified/command_service.py) owns
+admission, command locks and confirmation. A mapping-local
+[temperature guard](../custom_components/ecobee_unified/temperature_quality.py)
+owns the evidence for precise-temperature trust. Both managers watch their
+sources through one [source watch](../custom_components/ecobee_unified/source_watch.py).
+Entities read the snapshot
+without I/O and update through the dispatcher on source changes, reports,
+registry events and deadlines, with platform polling disabled.
 
 The manifest omits source `dependencies` and `after_dependencies` so HomeKit
 and Ecobee can load independently. Both managers retain unresolved references
@@ -126,7 +131,11 @@ metadata time cannot meet a positive age cutoff. Interval inputs require a
 source observation timestamp and interval length.
 
 One lifecycle-owned deadline handles age transitions and unchanged-report
-recovery. Registry changes recheck identity and relink the projection.
+recovery. A registry change to a source rechecks identity, resubscribes, refreshes and
+relinks the projection. The identity lookup and value normalization come from
+[source contracts](../custom_components/ecobee_unified/source_contracts.py); the
+datapoint proof policy stays separate from the mapping's physical-identity
+proof.
 
 Beestat retains historical acquisition, external statistics, imports, forecasts,
 and gaps. Recorder retains storage.
@@ -183,8 +192,10 @@ loaded entry and mapping after confirmation. Otherwise, the Repair gives
 instructions for reloading the sensor's source integration manually.
 
 Reloading the HomeKit Device entry can restore updates when refreshing the
-entity cannot. The opt-in `reload_silent_temperature_source` setting and the
-fix flow share a task that rechecks silence and requires the same owning entry.
+entity cannot. The [reload owner](../custom_components/ecobee_unified/silent_source_reload.py)
+shares one task per HomeKit entry between the opt-in
+`reload_silent_temperature_source` setting and the fix flow. The task rechecks
+silence and requires the same owning entry.
 Queued or running actions, including notifications, and pending confirmations
 block either reload across all mappings sharing that entry. Automatic recovery
 rechecks when those blockers finish. During a reload, new actions for the
@@ -198,7 +209,7 @@ Stopping Unified cancels undispatched recovery and drains dispatched Core reload
 
 ### Route by operation, then observe the designated source
 
-Integration setup [registers climate actions](../custom_components/ecobee_unified/services.py) before any entry loads. The [command runner](../custom_components/ecobee_unified/manager_commands.py) validates [climate inputs and writer capabilities](user-guide.md#use-the-thermostat), including finite setpoints. It applies the resolved target last so the caller cannot redirect a mapped write.
+Integration setup [registers climate actions](../custom_components/ecobee_unified/services.py) before any entry loads. The [command service](../custom_components/ecobee_unified/command_service.py) validates [climate inputs and writer capabilities](user-guide.md#use-the-thermostat), including finite setpoints. It applies the resolved target last so the caller cannot redirect a mapped write.
 
 | Unified operation | Single writer call | Eligible confirming observation |
 | --- | --- | --- |
@@ -259,9 +270,10 @@ it started. See [Core's cached setup failures](upstream-contracts.md#cancellatio
 Unload stops the managers only after successful platform unload. Both paths
 stop datapoint listeners before draining a dispatched source reload and close
 command admission even if datapoint cleanup fails or is cancelled. A new
-manager starts with no command or temperature-recovery history. Registry
-listeners recheck identity, rebuild subscriptions and relink entities when the
-HomeKit device association changes.
+manager starts with no command or temperature-recovery history. A source
+or source-device registry change rechecks identity, rebuilds subscriptions and
+relinks entities. An event for the integration's own entities only relinks,
+because a refresh there would publish an unsettled HomeKit pair.
 
 ## Expose a small, inspectable footprint
 

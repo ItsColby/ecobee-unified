@@ -14,24 +14,21 @@ from homeassistant.components.climate import (
     HVACAction,
     HVACMode,
 )
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 
 from .const import (
     MAX_ATTRIBUTE_ITEMS,
     MAX_ATTRIBUTE_TEXT,
     MAX_FAN_RUNTIME_MINUTES,
     MIN_FAN_RUNTIME_MINUTES,
-    SUFFIX_AIR_QUALITY_INDEX,
-    SUFFIX_CO2,
     SUFFIX_EQUIPMENT_STAGE,
     SUFFIX_MINIMUM_FAN_RUNTIME,
-    SUFFIX_NOTIFICATION,
-    SUFFIX_RESUME_PROGRAM,
     SUFFIX_SOURCE_DEGRADED,
-    SUFFIX_VOC,
 )
+from .source_contracts import SOURCE_ROLES
+from .source_contracts import UNAVAILABLE_STATES as UNAVAILABLE_STATES  # noqa: PLC0414
+from .source_contracts import finite_number as finite_number  # noqa: PLC0414
+from .source_contracts import nonnegative_number as nonnegative_number  # noqa: PLC0414
 
-UNAVAILABLE_STATES = frozenset({STATE_UNKNOWN, STATE_UNAVAILABLE})
 HVAC_MODES = frozenset(HVACMode)
 HVAC_ACTIONS = frozenset(HVACAction)
 TEMPERATURE_UNITS = frozenset({"°C", "°F"})
@@ -96,7 +93,11 @@ class MappingConfig:
             name=str(value["name"]),
             homekit_entity=str(value["homekit_entity"]),
             ecobee_entity=str(value["ecobee_entity"]),
-            **{key: _optional_text(value.get(key)) for key in _OPTIONAL_MAPPING_KEYS},
+            **{
+                key: _optional_text(value.get(key))
+                for key, role in SOURCE_ROLES.items()
+                if not role.required
+            },
         )
 
     def as_dict(self) -> dict[str, str]:
@@ -109,27 +110,23 @@ class MappingConfig:
             "ecobee_entity": self.ecobee_entity,
             **{
                 key: value
-                for key in _OPTIONAL_MAPPING_KEYS
-                if (value := getattr(self, key))
+                for key, role in SOURCE_ROLES.items()
+                if not role.required and (value := getattr(self, key))
             },
         }
 
 
-_OPTIONAL_MAPPING_KEYS = tuple(
-    item.name for item in fields(MappingConfig) if item.default is None
-)
+MAPPING_DATA_KEYS = frozenset(item.name for item in fields(MappingConfig))
+if SOURCE_ROLES.keys() != MAPPING_DATA_KEYS - {"mapping_id", "name"}:
+    raise RuntimeError("SOURCE_ROLES must cover every MappingConfig source field")
 
 
 def mapping_sensor_suffixes(mapping: MappingConfig) -> Iterator[str]:
     """Yield the sensor identities a mapping declares in platform setup order."""
     yield SUFFIX_EQUIPMENT_STAGE
-    for reference, suffix in (
-        (mapping.ecobee_aqi_entity, SUFFIX_AIR_QUALITY_INDEX),
-        (mapping.ecobee_co2_entity, SUFFIX_CO2),
-        (mapping.ecobee_voc_entity, SUFFIX_VOC),
-    ):
-        if reference:
-            yield suffix
+    for key, role in SOURCE_ROLES.items():
+        if role.domain == "sensor" and role.owned_suffix and getattr(mapping, key):
+            yield role.owned_suffix
 
 
 def mapping_unique_ids(mapping: MappingConfig) -> set[tuple[str, str]]:
@@ -138,27 +135,17 @@ def mapping_unique_ids(mapping: MappingConfig) -> set[tuple[str, str]]:
     Optional entities appear only while their source is configured.
     """
 
-    optional = (
-        (mapping.homekit_clear_hold_entity, "button", SUFFIX_RESUME_PROGRAM),
-        (mapping.ecobee_notify_entity, "notify", SUFFIX_NOTIFICATION),
-    )
     return {
         ("climate", mapping.mapping_id),
         ("number", f"{mapping.mapping_id}_{SUFFIX_MINIMUM_FAN_RUNTIME}"),
         ("binary_sensor", f"{mapping.mapping_id}_{SUFFIX_SOURCE_DEGRADED}"),
+        ("sensor", f"{mapping.mapping_id}_{SUFFIX_EQUIPMENT_STAGE}"),
         *(
-            ("sensor", f"{mapping.mapping_id}_{suffix}")
-            for suffix in mapping_sensor_suffixes(mapping)
-        ),
-        *(
-            (domain, f"{mapping.mapping_id}_{suffix}")
-            for reference, domain, suffix in optional
-            if reference
+            (role.domain, f"{mapping.mapping_id}_{role.owned_suffix}")
+            for key, role in SOURCE_ROLES.items()
+            if role.owned_suffix and getattr(mapping, key)
         ),
     }
-
-
-MAPPING_DATA_KEYS = frozenset(item.name for item in fields(MappingConfig))
 
 
 def merge_mapping_data(
@@ -422,9 +409,6 @@ def build_snapshot(
     homekit: RawSource,
     ecobee: RawSource,
     homekit_preset: RawSource | None = None,
-    air_quality_index: RawSource | None = None,
-    co2: RawSource | None = None,
-    voc: RawSource | None = None,
     command: CommandSummary | None = None,
     homekit_preset_writable: bool = False,
     homekit_clear_hold_writable: bool = False,
@@ -435,6 +419,8 @@ def build_snapshot(
     ecobee_notify_writable: bool = False,
     homekit_temperature_recovery_pending: bool = False,
     read_policies: Mapping[str, str] | None = None,
+    *,
+    cloud_sensors: Mapping[str, RawSource | None] | None = None,
 ) -> NormalizedSnapshot:
     """Normalize each selected source exactly once with deterministic ownership."""
 
@@ -523,26 +509,22 @@ def build_snapshot(
         ecobee, source_name="ecobee"
     )
 
+    cloud_sensors = cloud_sensors or {}
     source_health, sources_with_age = _source_diagnostics(
-        homekit,
-        ecobee,
-        (
-            ("homekit_preset", homekit_preset),
-            ("homekit_temperature", homekit_temperature),
-            ("air_quality_index", air_quality_index),
-            ("co2", co2),
-            ("voc", voc),
-        ),
+        {
+            "homekit": homekit,
+            "ecobee": ecobee,
+            "homekit_preset": homekit_preset,
+            "homekit_temperature": homekit_temperature,
+            **cloud_sensors,
+        }
     )
 
     if not ecobee.usable:
         degradation.add("ecobee_vendor_context_unavailable")
-    for source_name, source in (
-        ("homekit_preset", homekit_preset),
-        ("air_quality_index", air_quality_index),
-        ("co2", co2),
-        ("voc", voc),
-    ):
+    if homekit_preset is not None and not homekit_preset.usable:
+        degradation.add(f"homekit_preset_{_unusable_source_reason(homekit_preset)}")
+    for source_name, source in cloud_sensors.items():
         if source is not None and not source.usable:
             degradation.add(f"{source_name}_{_unusable_source_reason(source)}")
 
@@ -623,9 +605,11 @@ def build_snapshot(
         if ecobee.usable
         else (),
         minimum_fan_runtime=minimum_fan_runtime,
-        air_quality_index=_optional_source_number(air_quality_index),
-        co2=_optional_source_number(co2),
-        voc=_optional_source_number(voc),
+        air_quality_index=_optional_source_number(
+            cloud_sensors.get("air_quality_index")
+        ),
+        co2=_optional_source_number(cloud_sensors.get("co2")),
+        voc=_optional_source_number(cloud_sensors.get("voc")),
         source_health=source_health,
         sources_with_age=sources_with_age,
         provenance=MappingProxyType(provenance),
@@ -727,13 +711,20 @@ def _unusable_source_reason(source: RawSource) -> str:
     return "unknown" if source.health is SourceHealth.UNKNOWN else "unavailable"
 
 
+@dataclass(frozen=True, slots=True)
+class NotEqual:
+    """Require a present observation different from the excluded value."""
+
+    value: str
+
+
 def command_matches(snapshot: NormalizedSnapshot, expected: Mapping[str, Any]) -> bool:
     """Return whether the operation-owned observation confirms this revision."""
 
     for field_name, wanted in expected.items():
         actual = snapshot.confirmation_values.get(field_name)
-        if wanted == "__not_off__":
-            if actual in {None, "off"}:
+        if isinstance(wanted, NotEqual):
+            if actual is None or actual == wanted.value:
                 return False
         elif isinstance(wanted, int | float) and isinstance(actual, int | float):
             actual_number = finite_number(actual)
@@ -1056,27 +1047,6 @@ def _bounded_equipment_running(value: Any) -> str | None:
     return value[:MAX_ATTRIBUTE_TEXT] if isinstance(value, str) else None
 
 
-def finite_number(value: object, *, allow_text: bool = False) -> float | None:
-    """Parse one bounded numeric shape without leaking conversion failures."""
-
-    if isinstance(value, bool) or not isinstance(value, int | float | str):
-        return None
-    if isinstance(value, str) and not allow_text:
-        return None
-    try:
-        number = float(value)
-    except OverflowError, ValueError:
-        return None
-    return number if isfinite(number) else None
-
-
-def nonnegative_number(value: object) -> float | None:
-    """Parse a finite, nonnegative sensor reading, including state text."""
-
-    number = finite_number(value, allow_text=True)
-    return number if number is not None and number >= 0 else None
-
-
 def finite_temperature(
     value: object,
     unit: object,
@@ -1149,17 +1119,11 @@ def _optional_source_number(source: RawSource | None) -> float | None:
 
 
 def _source_diagnostics(
-    homekit: RawSource,
-    ecobee: RawSource,
-    optional_sources: tuple[tuple[str, RawSource | None], ...],
+    sources: Mapping[str, RawSource | None],
 ) -> tuple[Mapping[str, SourceHealth], frozenset[str]]:
     source_health: dict[str, SourceHealth] = {}
     sources_with_age: set[str] = set()
-    for source_name, source in (
-        ("homekit", homekit),
-        ("ecobee", ecobee),
-        *optional_sources,
-    ):
+    for source_name, source in sources.items():
         if source is None:
             continue
         source_health[source_name] = source.health

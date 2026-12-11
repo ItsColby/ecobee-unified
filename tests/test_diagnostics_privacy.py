@@ -85,13 +85,10 @@ class DiagnosticsPrivacyTests(CoreRuntimeTestCase):
         entry = unified_entry(unique_id=DOMAIN)
         entry.add_to_hass(self.hass)
         entry.runtime_data = EcobeeUnifiedRuntime(self.manager)
-        with patch.object(
-            self.manager,
-            "_required_source_issues",
-            return_value=(["missing"], None, None),
-        ):
-            self.manager._refresh_mapping_issue(self.mapping)
-        self.manager._handle_temperature_silence(self.mapping, True)
+        self.manager.sources.refresh_mapping_issue(
+            replace(self.mapping, ecobee_entity="missing")
+        )
+        self.manager.reload.update_issue(self.mapping, True)
         self.hass.data[diagnostics._DIAGNOSTICS_DATA] = SimpleNamespace(
             platforms={
                 DOMAIN: SimpleNamespace(

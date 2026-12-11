@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
+from math import isfinite
 from typing import Any, Literal
 
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.const import (
     ATTR_DEVICE_CLASS,
     ATTR_UNIT_OF_MEASUREMENT,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
     UnitOfDensity,
     UnitOfRatio,
     UnitOfTemperature,
@@ -18,8 +22,26 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.selector import EntitySelector, EntitySelectorConfig
 
-from .models import UNAVAILABLE_STATES, finite_number, nonnegative_number
+from .const import (
+    CONF_ECOBEE_AQI_ENTITY,
+    CONF_ECOBEE_CO2_ENTITY,
+    CONF_ECOBEE_ENTITY,
+    CONF_ECOBEE_NOTIFY_ENTITY,
+    CONF_ECOBEE_VOC_ENTITY,
+    CONF_HOMEKIT_CLEAR_HOLD_ENTITY,
+    CONF_HOMEKIT_ENTITY,
+    CONF_HOMEKIT_PRESET_ENTITY,
+    CONF_HOMEKIT_TEMPERATURE_ENTITY,
+    SUFFIX_AIR_QUALITY_INDEX,
+    SUFFIX_CO2,
+    SUFFIX_NOTIFICATION,
+    SUFFIX_RESUME_PROGRAM,
+    SUFFIX_VOC,
+)
+
+UNAVAILABLE_STATES = frozenset({STATE_UNKNOWN, STATE_UNAVAILABLE})
 
 
 class PhysicalIdentityStatus(StrEnum):
@@ -37,15 +59,36 @@ class SensorContract:
     device_class: SensorDeviceClass
     unit: str | None
 
+    def __call__(self, hass: HomeAssistant, reference: str) -> bool:
+        return sensor_contract_valid(hass, reference, self)
 
-AIR_QUALITY_SENSOR_CONTRACTS = {
-    "aqi": SensorContract(SensorDeviceClass.AQI, None),
-    "co2": SensorContract(SensorDeviceClass.CO2, UnitOfRatio.PARTS_PER_MILLION),
-    "voc": SensorContract(
-        SensorDeviceClass.VOLATILE_ORGANIC_COMPOUNDS,
-        UnitOfDensity.MICROGRAMS_PER_CUBIC_METER,
-    ),
-}
+
+@dataclass(frozen=True, slots=True)
+class SourceRole:
+    """Contract and projections of one mapped source."""
+
+    side: Literal["homekit", "ecobee"]
+    platform: str
+    domain: str
+    review_label: str
+    repair_label: str | None = None
+    required: bool = False
+    validator: Callable[[HomeAssistant, str], bool] | None = None
+    flow_error: str | None = None
+    writer_flag: str | None = None
+    writer_capability: str | None = None
+    health_key: str | None = None
+    cadence_backed: bool = False
+    owned_suffix: str | None = None
+    platform_gate: bool = False
+
+    @property
+    def selector(self) -> EntitySelector:
+        return EntitySelector(
+            EntitySelectorConfig(domain=self.domain, integration=self.platform)
+        )
+
+
 HOMEKIT_PRESET_OPTIONS = frozenset({"home", "sleep", "away"})
 HOMEKIT_CLEAR_HOLD_TRANSLATION_KEYS = frozenset({None, "clear_hold"})
 
@@ -82,11 +125,11 @@ def physical_identity_status(
     ecobee_device = _device_for_reference(hass, ecobee_reference)
     if homekit_device is None or ecobee_device is None:
         return PhysicalIdentityStatus.UNPROVEN
-    homekit_serial = _normalized_identity(homekit_device.serial_number)
+    homekit_serial = normalized_identity(homekit_device.serial_number)
     ecobee_identifiers = {
         normalized
         for domain, value in ecobee_device.identifiers
-        if domain == "ecobee" and (normalized := _normalized_identity(value))
+        if domain == "ecobee" and (normalized := normalized_identity(value))
     }
     if homekit_serial is None or len(ecobee_identifiers) != 1:
         return PhysicalIdentityStatus.UNPROVEN
@@ -198,18 +241,159 @@ def homekit_action_contract_valid(
     return len(normalized) == len(options) and normalized <= HOMEKIT_PRESET_OPTIONS
 
 
-def _device_for_reference(
-    hass: HomeAssistant, entity_reference: str
+def device_for_entry(
+    hass: HomeAssistant, entry: er.RegistryEntry
 ) -> dr.DeviceEntry | None:
-    entry = er.async_get(hass).async_get(entity_reference)
-    if entry is None or entry.device_id is None:
+    """Return the entry's physical device, or None for a missing or child device."""
+
+    if entry.device_id is None:
         return None
     device = dr.async_get(hass).async_get(entry.device_id)
     # Child devices cannot prove the physical thermostat's serial identity.
     return device if isinstance(device, dr.DeviceEntry) else None
 
 
-def _normalized_identity(value: str | None) -> str | None:
+def _device_for_reference(
+    hass: HomeAssistant, entity_reference: str
+) -> dr.DeviceEntry | None:
+    entry = er.async_get(hass).async_get(entity_reference)
+    return None if entry is None else device_for_entry(hass, entry)
+
+
+def normalized_identity(value: str | None) -> str | None:
     if value is None or not (normalized := value.strip().casefold()):
         return None
     return normalized
+
+
+def finite_number(value: object, *, allow_text: bool = False) -> float | None:
+    """Parse one bounded numeric shape without leaking conversion failures."""
+
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        return None
+    if isinstance(value, str) and not allow_text:
+        return None
+    try:
+        number = float(value)
+    except OverflowError, ValueError:
+        return None
+    return number if isfinite(number) else None
+
+
+def nonnegative_number(value: object) -> float | None:
+    """Parse a finite, nonnegative sensor reading, including state text."""
+
+    number = finite_number(value, allow_text=True)
+    return number if number is not None and number >= 0 else None
+
+
+def _temperature_source_valid(hass: HomeAssistant, reference: str) -> bool:
+    return temperature_source_unit(hass, reference) is not None
+
+
+SOURCE_ROLES: dict[str, SourceRole] = {
+    CONF_HOMEKIT_ENTITY: SourceRole(
+        "homekit",
+        "homekit_controller",
+        "climate",
+        "HomeKit thermostat",
+        required=True,
+        writer_flag="homekit_writable",
+        health_key="homekit",
+    ),
+    CONF_ECOBEE_ENTITY: SourceRole(
+        "ecobee",
+        "ecobee",
+        "climate",
+        "Ecobee thermostat",
+        required=True,
+        writer_flag="ecobee_writable",
+        health_key="ecobee",
+        cadence_backed=True,
+    ),
+    CONF_HOMEKIT_PRESET_ENTITY: SourceRole(
+        "homekit",
+        "homekit_controller",
+        "select",
+        "Comfort profile action",
+        "HomeKit preset",
+        validator=partial(homekit_action_contract_valid, role="preset"),
+        flow_error="invalid_homekit_preset_source",
+        writer_flag="homekit_preset_writable",
+        writer_capability="preset_control",
+        health_key="homekit_preset",
+    ),
+    CONF_HOMEKIT_CLEAR_HOLD_ENTITY: SourceRole(
+        "homekit",
+        "homekit_controller",
+        "button",
+        "Clear hold action",
+        "HomeKit clear hold",
+        validator=partial(homekit_action_contract_valid, role="clear_hold"),
+        flow_error="invalid_homekit_clear_hold_source",
+        writer_flag="homekit_clear_hold_writable",
+        writer_capability="clear_hold",
+        owned_suffix=SUFFIX_RESUME_PROGRAM,
+        platform_gate=True,
+    ),
+    CONF_HOMEKIT_TEMPERATURE_ENTITY: SourceRole(
+        "homekit",
+        "homekit_controller",
+        "sensor",
+        "Physical temperature",
+        "HomeKit temperature",
+        validator=_temperature_source_valid,
+        flow_error="invalid_homekit_temperature_source",
+        health_key="homekit_temperature",
+    ),
+    CONF_ECOBEE_AQI_ENTITY: SourceRole(
+        "ecobee",
+        "ecobee",
+        "sensor",
+        "Air quality index",
+        "Ecobee air quality",
+        validator=SensorContract(SensorDeviceClass.AQI, None),
+        flow_error="invalid_ecobee_aqi_source",
+        health_key="air_quality_index",
+        cadence_backed=True,
+        owned_suffix=SUFFIX_AIR_QUALITY_INDEX,
+    ),
+    CONF_ECOBEE_CO2_ENTITY: SourceRole(
+        "ecobee",
+        "ecobee",
+        "sensor",
+        "Carbon dioxide",
+        "Ecobee carbon dioxide",
+        validator=SensorContract(SensorDeviceClass.CO2, UnitOfRatio.PARTS_PER_MILLION),
+        flow_error="invalid_ecobee_co2_source",
+        health_key="co2",
+        cadence_backed=True,
+        owned_suffix=SUFFIX_CO2,
+    ),
+    CONF_ECOBEE_VOC_ENTITY: SourceRole(
+        "ecobee",
+        "ecobee",
+        "sensor",
+        "VOC",
+        "Ecobee volatile organic compounds",
+        validator=SensorContract(
+            SensorDeviceClass.VOLATILE_ORGANIC_COMPOUNDS,
+            UnitOfDensity.MICROGRAMS_PER_CUBIC_METER,
+        ),
+        flow_error="invalid_ecobee_voc_source",
+        health_key="voc",
+        cadence_backed=True,
+        owned_suffix=SUFFIX_VOC,
+    ),
+    CONF_ECOBEE_NOTIFY_ENTITY: SourceRole(
+        "ecobee",
+        "ecobee",
+        "notify",
+        "Notification action",
+        "Ecobee notification",
+        writer_flag="ecobee_notify_writable",
+        writer_capability="thermostat_notification",
+        owned_suffix=SUFFIX_NOTIFICATION,
+        platform_gate=True,
+    ),
+}

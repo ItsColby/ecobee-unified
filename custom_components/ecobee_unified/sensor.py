@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from operator import attrgetter
 from typing import override
 
 from homeassistant.components.sensor import (
@@ -14,12 +15,7 @@ from homeassistant.components.sensor import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import (
-    SUFFIX_AIR_QUALITY_INDEX,
-    SUFFIX_CO2,
-    SUFFIX_EQUIPMENT_STAGE,
-    SUFFIX_VOC,
-)
+from .const import SUFFIX_EQUIPMENT_STAGE
 from .datapoint_entity import UnifiedDatapointSensor
 from .datapoints import BINARY_KINDS
 from .entity import EcobeeUnifiedEntity
@@ -32,7 +28,7 @@ from .models import (
     mapping_sensor_suffixes,
 )
 from .runtime import EcobeeUnifiedConfigEntry
-from .source_contracts import AIR_QUALITY_SENSOR_CONTRACTS
+from .source_contracts import SOURCE_ROLES, SensorContract
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,30 +64,21 @@ PROJECTIONS = {
         device_class=SensorDeviceClass.ENUM,
         options=EQUIPMENT_STAGE_OPTIONS,
     ),
-    SUFFIX_AIR_QUALITY_INDEX: Projection(
-        SUFFIX_AIR_QUALITY_INDEX,
-        lambda snapshot: snapshot.air_quality_index,
-        AIR_QUALITY_SENSOR_CONTRACTS["aqi"].device_class,
-        AIR_QUALITY_SENSOR_CONTRACTS["aqi"].unit,
-        SensorStateClass.MEASUREMENT,
-        enabled_default=False,
-    ),
-    SUFFIX_CO2: Projection(
-        SUFFIX_CO2,
-        lambda snapshot: snapshot.co2,
-        AIR_QUALITY_SENSOR_CONTRACTS["co2"].device_class,
-        AIR_QUALITY_SENSOR_CONTRACTS["co2"].unit,
-        SensorStateClass.MEASUREMENT,
-        enabled_default=False,
-    ),
-    SUFFIX_VOC: Projection(
-        SUFFIX_VOC,
-        lambda snapshot: snapshot.voc,
-        AIR_QUALITY_SENSOR_CONTRACTS["voc"].device_class,
-        AIR_QUALITY_SENSOR_CONTRACTS["voc"].unit,
-        SensorStateClass.MEASUREMENT,
-        enabled_default=False,
-    ),
+    **{
+        role.owned_suffix: Projection(
+            role.owned_suffix,
+            attrgetter(role.health_key),
+            role.validator.device_class,
+            role.validator.unit,
+            SensorStateClass.MEASUREMENT,
+            enabled_default=False,
+        )
+        for role in SOURCE_ROLES.values()
+        if role.domain == "sensor"
+        and role.owned_suffix is not None
+        and role.health_key is not None
+        and isinstance(role.validator, SensorContract)
+    },
 }
 
 

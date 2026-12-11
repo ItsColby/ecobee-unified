@@ -8,6 +8,7 @@ from homeassistant.core import HomeAssistant
 
 from .models import degradation_advisories, degradation_problem_reasons
 from .runtime import EcobeeUnifiedConfigEntry
+from .source_contracts import SOURCE_ROLES, SensorContract
 
 
 async def async_get_config_entry_diagnostics(
@@ -49,19 +50,25 @@ async def async_get_config_entry_diagnostics(
                     and snapshot.max_humidity is not None,
                     "temperature_step": snapshot.target_temperature_step is not None,
                     "fan_mode": snapshot.fan_mode is not None,
-                    "preset_control": snapshot.homekit_preset_writable,
-                    "clear_hold": snapshot.homekit_clear_hold_writable,
+                    **{
+                        role.writer_capability: getattr(snapshot, role.writer_flag)
+                        for role in SOURCE_ROLES.values()
+                        if role.writer_capability is not None
+                        and role.writer_flag is not None
+                    },
                     "precise_current_temperature": snapshot.provenance.get(
                         "current_temperature"
                     )
                     == "homekit_temperature",
-                    "thermostat_notification": snapshot.ecobee_notify_writable,
                     "vendor_context": snapshot.ecobee_preset_mode is not None
                     or snapshot.climate_mode is not None,
                     "equipment_stage": snapshot.equipment_stage is not None,
-                    "air_quality_index": snapshot.air_quality_index is not None,
-                    "co2": snapshot.co2 is not None,
-                    "voc": snapshot.voc is not None,
+                    **{
+                        role.health_key: getattr(snapshot, role.health_key) is not None
+                        for role in SOURCE_ROLES.values()
+                        if role.health_key is not None
+                        and isinstance(role.validator, SensorContract)
+                    },
                 },
                 "command": {
                     "revision": command.revision,

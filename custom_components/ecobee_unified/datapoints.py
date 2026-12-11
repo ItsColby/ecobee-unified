@@ -23,7 +23,6 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     EventStateChangedData,
     async_call_later,
-    async_track_state_change_event,
     async_track_state_report_event,
 )
 from homeassistant.util import dt as dt_util
@@ -36,7 +35,13 @@ from .models import (
     finite_number,
     nonnegative_number,
 )
-from .source_contracts import climate_temperature_unit, homekit_action_contract_valid
+from .source_contracts import (
+    climate_temperature_unit,
+    device_for_entry,
+    homekit_action_contract_valid,
+    normalized_identity,
+)
+from .source_watch import NOT_MINE, RelinkTarget, SourceWatch
 
 type DatapointKind = Literal[
     "temperature",
@@ -363,10 +368,8 @@ def _source_identity_error(
             continue
         if entry.platform not in _PLATFORMS:
             return "unsupported_source_platform"
-        device = (
-            dr.async_get(hass).async_get(entry.device_id) if entry.device_id else None
-        )
-        if not isinstance(device, dr.DeviceEntry):
+        device = device_for_entry(hass, entry)
+        if device is None:
             return "source_identity_unproven"
         devices[device.id] = device
         platforms.setdefault(device.id, set()).add(entry.platform)
@@ -380,14 +383,14 @@ def _compare_devices(
     proven_ecobee = False
     for device_id, device in devices.items():
         ecobee_ids = {
-            value.strip().casefold()
+            normalized
             for domain, value in device.identifiers
-            if domain == "ecobee" and value.strip()
+            if domain == "ecobee" and (normalized := normalized_identity(value))
         }
-        serial = (device.serial_number or "").strip().casefold()
+        serial = normalized_identity(device.serial_number) or ""
         ecobee_manufacturer = (
-            device.manufacturer or ""
-        ).strip().casefold() in _ECOBEE_MANUFACTURERS
+            normalized_identity(device.manufacturer) or ""
+        ) in _ECOBEE_MANUFACTURERS
         if len(ecobee_ids) > 1 or (ecobee_ids and serial and serial not in ecobee_ids):
             return "source_identity_mismatch"
         if ecobee_ids:
@@ -530,10 +533,8 @@ def _temperature_semantic(
     if entry.platform == "homekit_controller":
         if entry.unique_id.endswith("_1_16_19"):
             return "control_temperature"
-        device = (
-            dr.async_get(hass).async_get(entry.device_id) if entry.device_id else None
-        )
-        if isinstance(device, dr.DeviceEntry) and device.model == "EBERS41":
+        device = device_for_entry(hass, entry)
+        if device is not None and device.model == "EBERS41":
             return "physical_temperature"
     return None
 
@@ -903,16 +904,31 @@ class DatapointManager:
         if len({item.datapoint_id for item in configs}) != len(configs):
             raise ValueError("duplicate_datapoint_id")
         self._snapshots: dict[str, DatapointSnapshot] = {}
-        self._unsub: list[Callable[[], None]] = []
-        self._state_unsub: list[Callable[[], None]] = []
+        self._report_unsub: Callable[[], None] | None = None
         self._timer: Callable[[], None] | None = None
         self._running = False
-        self._entities: set[str] = set()
-        self._devices: set[str] = set()
         self._references = {
             source.entity for config in configs for source in config.sources
         }
         self._reported: dict[str, datetime] = {}
+        self._configs_by_unique_id = {
+            self.unique_id(item.datapoint_id): item for item in configs
+        }
+        self._watch = SourceWatch(
+            hass,
+            entry_id,
+            references=self._references,
+            resolve=lambda reference: (
+                entry.entity_id
+                if (entry := _registry_entry(hass, reference)) is not None
+                else None
+            ),
+            active=lambda: self._running,
+            on_state=self._state_event,
+            refresh=self._refresh,
+            relink=self._device_link,
+            resubscribed=self._resubscribe_reports,
+        )
 
     def signal(self, datapoint_id: str) -> str:
         """Return the entry-scoped projection update signal."""
@@ -940,61 +956,43 @@ class DatapointManager:
         if self._running:
             return
         self._running = True
-        self._unsub = [
-            self.hass.bus.async_listen(
-                er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_event
-            ),
-            self.hass.bus.async_listen(
-                dr.EVENT_DEVICE_REGISTRY_UPDATED, self._device_event
-            ),
-        ]
-        self._subscribe()
+        self._watch.start()
         self._refresh()
 
     async def async_stop(self) -> None:
         """Fence callbacks and release every listener and deadline."""
         self._running = False
-        for unsubscribe in (*self._unsub, *self._state_unsub):
-            unsubscribe()
-        self._unsub.clear()
-        self._state_unsub.clear()
+        self._watch.stop()
+        if self._report_unsub:
+            self._report_unsub()
+            self._report_unsub = None
         if self._timer:
             self._timer()
             self._timer = None
         self._reported.clear()
 
-    def _subscribe(self) -> None:
-        for unsubscribe in self._state_unsub:
-            unsubscribe()
-        self._state_unsub.clear()
-        entries = {
-            reference: entry
-            for reference in self._references
-            if (entry := _registry_entry(self.hass, reference)) is not None
-        }
-        self._entities = {entry.entity_id for entry in entries.values()}
+    def _resubscribe_reports(self) -> None:
+        """Track report times only for sources that have a freshness limit."""
+        if self._report_unsub:
+            self._report_unsub()
+            self._report_unsub = None
+        if not self._running:
+            return
+        entities = self._watch.entity_ids
         self._reported = {
             entity_id: timestamp
             for entity_id, timestamp in self._reported.items()
-            if entity_id in self._entities
+            if entity_id in entities
         }
-        self._devices = {
-            entry.device_id for entry in entries.values() if entry.device_id
-        }
-        self._state_unsub.append(
-            async_track_state_change_event(self.hass, self._entities, self._state_event)
-        )
         freshness_entities = {
             entry.entity_id
             for config in self.configs
             for binding in config.sources
             if _source_max_age(config, binding)
-            if (entry := entries.get(binding.entity)) is not None
+            if (entry := _registry_entry(self.hass, binding.entity)) is not None
         }
-        self._state_unsub.append(
-            async_track_state_report_event(
-                self.hass, freshness_entities, self._report_event
-            )
+        self._report_unsub = async_track_state_report_event(
+            self.hass, freshness_entities, self._report_event
         )
 
     @callback
@@ -1007,45 +1005,12 @@ class DatapointManager:
         self._reported[event.data["entity_id"]] = event.data["last_reported"]
         self._refresh()
 
-    @callback
-    def _registry_event(self, event: Event[er.EventEntityRegistryUpdatedData]) -> None:
-        if not self._running:
-            return
-        affected = {event.data["entity_id"]}
-        old_entity_id = event.data.get("old_entity_id")
-        if isinstance(old_entity_id, str):
-            affected.add(old_entity_id)
-        registry = er.async_get(self.hass)
-        if self._entities.intersection(affected) or any(
-            (entry := registry.async_get(entity_id)) is not None
-            and (
-                entry.id in self._references
-                or (entry.platform == DOMAIN and entry.config_entry_id == self.entry_id)
-            )
-            for entity_id in affected
-        ):
-            self._subscribe()
-            self._refresh()
-            self._sync_device_links()
-
-    @callback
-    def _device_event(self, event: Event[dr.EventDeviceRegistryUpdatedData]) -> None:
-        if self._running and event.data["device_id"] in self._devices:
-            self._subscribe()
-            self._refresh()
-            self._sync_device_links()
-
-    def _sync_device_links(self) -> None:
-        registry = er.async_get(self.hass)
-        configs = {self.unique_id(item.datapoint_id): item for item in self.configs}
-        for entity in er.async_entries_for_config_entry(registry, self.entry_id):
-            config = configs.get(entity.unique_id)
-            if config is None or entity.platform != DOMAIN:
-                continue
-            device = self.primary_device(config)
-            device_id = device.id if device is not None else None
-            if entity.device_id != device_id:
-                registry.async_update_entity(entity.entity_id, device_id=device_id)
+    def _device_link(self, unique_id: str) -> RelinkTarget:
+        config = self._configs_by_unique_id.get(unique_id)
+        if config is None:
+            return NOT_MINE
+        device = self.primary_device(config)
+        return device.id if device is not None else None
 
     @callback
     def _refresh(self, _now: datetime | None = None) -> None:

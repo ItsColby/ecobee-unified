@@ -60,6 +60,6 @@ class EcobeeMinimumFanRuntimeNumber(EcobeeUnifiedEntity, NumberEntity):
         return self._snapshot.minimum_fan_runtime
 
     async def async_set_native_value(self, value: float) -> None:
-        await self._manager.async_set_minimum_fan_runtime(
+        await self._manager.commands.async_set_minimum_fan_runtime(
             self._mapping.mapping_id, value, self._context
         )

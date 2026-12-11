@@ -23,12 +23,7 @@ from .const import (
     CONF_CONFIRM_CHANGE,
     CONF_CONFIRMATION_SECONDS,
     CONF_DATAPOINTS,
-    CONF_ECOBEE_ENTITY,
-    CONF_ECOBEE_NOTIFY_ENTITY,
     CONF_ECOBEE_STALE_SECONDS,
-    CONF_HOMEKIT_CLEAR_HOLD_ENTITY,
-    CONF_HOMEKIT_ENTITY,
-    CONF_HOMEKIT_PRESET_ENTITY,
     CONF_MAPPING_ID,
     CONF_MAPPINGS,
     CONF_READ_POLICIES,
@@ -66,6 +61,7 @@ from .models import (
     MappingConfig,
     merge_mapping_data,
 )
+from .source_contracts import SOURCE_ROLES
 
 
 class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -317,13 +313,8 @@ class EcobeeUnifiedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             else:
                 changes_writer = any(
                     current.get(key) != updated.get(key)
-                    for key in (
-                        CONF_HOMEKIT_ENTITY,
-                        CONF_HOMEKIT_PRESET_ENTITY,
-                        CONF_HOMEKIT_CLEAR_HOLD_ENTITY,
-                        CONF_ECOBEE_ENTITY,
-                        CONF_ECOBEE_NOTIFY_ENTITY,
-                    )
+                    for key, role in SOURCE_ROLES.items()
+                    if role.writer_flag is not None
                 )
                 if changes_writer and not user_input.get(CONF_CONFIRM_CHANGE, False):
                     errors["base"] = "confirmation_required"

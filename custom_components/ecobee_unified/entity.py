@@ -6,7 +6,6 @@ from homeassistant.helpers.device import async_entity_id_to_device
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
 
-from .const import SIGNAL_SNAPSHOT_UPDATED
 from .manager import MappingManager
 from .models import MappingConfig, NormalizedSnapshot
 
@@ -50,7 +49,7 @@ class EcobeeUnifiedEntity(Entity):
         self.async_on_remove(
             async_dispatcher_connect(
                 self.hass,
-                f"{SIGNAL_SNAPSHOT_UPDATED}_{self._mapping.mapping_id}",
+                self._manager.signal(self._mapping.mapping_id),
                 self.async_write_ha_state,
             )
         )

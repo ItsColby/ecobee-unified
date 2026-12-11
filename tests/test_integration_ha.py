@@ -47,7 +47,6 @@ from custom_components.ecobee_unified.const import (
     CONF_MAPPING_ID,
     CONF_MAPPINGS,
     DOMAIN,
-    SIGNAL_SNAPSHOT_UPDATED,
 )
 from custom_components.ecobee_unified.issue_ids import mapping_issue_id
 from custom_components.ecobee_unified.models import MappingConfig
@@ -268,11 +267,12 @@ async def test_load_links_entities_to_source_devices_and_unloads_cleanly(
         } == last_reported
 
         writes.clear()
-        async_dispatcher_send(hass, f"{SIGNAL_SNAPSHOT_UPDATED}_mapping_a")
+        manager = entry.runtime_data.manager
+        async_dispatcher_send(hass, manager.signal("mapping_a"))
         await hass.async_block_till_done()
         assert writes == [unified_a]
         writes.clear()
-        async_dispatcher_send(hass, f"{SIGNAL_SNAPSHOT_UPDATED}_mapping_b")
+        async_dispatcher_send(hass, manager.signal("mapping_b"))
         await hass.async_block_till_done()
         assert writes == [unified_b]
 
@@ -282,8 +282,8 @@ async def test_load_links_entities_to_source_devices_and_unloads_cleanly(
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
         writes.clear()
-        async_dispatcher_send(hass, f"{SIGNAL_SNAPSHOT_UPDATED}_mapping_a")
-        async_dispatcher_send(hass, f"{SIGNAL_SNAPSHOT_UPDATED}_mapping_b")
+        async_dispatcher_send(hass, manager.signal("mapping_a"))
+        async_dispatcher_send(hass, manager.signal("mapping_b"))
         await hass.async_block_till_done()
         assert writes == []
 

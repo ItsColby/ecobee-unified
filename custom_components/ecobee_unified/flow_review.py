@@ -11,33 +11,12 @@ from homeassistant.helpers import entity_registry as er
 
 from .const import (
     CONF_DATAPOINTS,
-    CONF_ECOBEE_AQI_ENTITY,
-    CONF_ECOBEE_CO2_ENTITY,
-    CONF_ECOBEE_ENTITY,
-    CONF_ECOBEE_NOTIFY_ENTITY,
-    CONF_ECOBEE_VOC_ENTITY,
-    CONF_HOMEKIT_CLEAR_HOLD_ENTITY,
-    CONF_HOMEKIT_ENTITY,
-    CONF_HOMEKIT_PRESET_ENTITY,
-    CONF_HOMEKIT_TEMPERATURE_ENTITY,
     CONF_MAPPING_ID,
     CONF_MAPPINGS,
     DOMAIN,
     NAME,
 )
-from .flow_mappings import OPTIONAL_SOURCE_KEYS
-
-_MAPPING_SOURCE_LABELS = {
-    CONF_HOMEKIT_ENTITY: "HomeKit thermostat",
-    CONF_ECOBEE_ENTITY: "Ecobee thermostat",
-    CONF_HOMEKIT_PRESET_ENTITY: "Comfort profile action",
-    CONF_HOMEKIT_CLEAR_HOLD_ENTITY: "Clear hold action",
-    CONF_HOMEKIT_TEMPERATURE_ENTITY: "Physical temperature",
-    CONF_ECOBEE_AQI_ENTITY: "Air quality index",
-    CONF_ECOBEE_CO2_ENTITY: "Carbon dioxide",
-    CONF_ECOBEE_VOC_ENTITY: "VOC",
-    CONF_ECOBEE_NOTIFY_ENTITY: "Notification action",
-}
+from .flow_mappings import FLOW_SOURCE_ROLES
 
 
 def _review_text(value: Any) -> str:
@@ -99,11 +78,8 @@ def _review_details(
 ) -> dict[str, str]:
     details = {"Name": str(row.get("name", "Unnamed"))}
     if collection == CONF_MAPPINGS:
-        for field in (CONF_HOMEKIT_ENTITY, CONF_ECOBEE_ENTITY, *OPTIONAL_SOURCE_KEYS):
-            # A source added without a label raises here instead of losing its row.
-            details[_MAPPING_SOURCE_LABELS[field]] = _review_entity(
-                hass, row.get(field), ambiguous
-            )
+        for field, role in FLOW_SOURCE_ROLES.items():
+            details[role.review_label] = _review_entity(hass, row.get(field), ambiguous)
         return details
     details["Meaning"] = str(row.get("semantic") or row.get("kind")).replace("_", " ")
     details["Output unit"] = row.get("unit") or "unitless"
@@ -134,14 +110,7 @@ def _review_ambiguous_entities(
     for row in rows:
         if row is None:
             continue
-        references = [
-            row.get(field)
-            for field in (
-                CONF_HOMEKIT_ENTITY,
-                CONF_ECOBEE_ENTITY,
-                *OPTIONAL_SOURCE_KEYS,
-            )
-        ]
+        references = [row.get(field) for field in FLOW_SOURCE_ROLES]
         references.extend(source.get("entity") for source in row.get("sources", []))
         for reference in references:
             if reference:

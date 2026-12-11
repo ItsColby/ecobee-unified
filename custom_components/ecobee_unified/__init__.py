@@ -25,6 +25,7 @@ from .manager import MappingManager
 from .models import MappingConfig, mapping_unique_ids
 from .runtime import EcobeeUnifiedConfigEntry, EcobeeUnifiedRuntime
 from .services import async_setup_services
+from .source_contracts import SOURCE_ROLES
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -117,8 +118,9 @@ def _platforms_for_mappings(mappings: tuple[MappingConfig, ...]) -> list[str]:
     """Load optional platforms only when a mapping exposes their capability."""
 
     enabled_optional_platforms = {
-        "button": any(mapping.homekit_clear_hold_entity for mapping in mappings),
-        "notify": any(mapping.ecobee_notify_entity for mapping in mappings),
+        role.domain: any(getattr(mapping, key) for mapping in mappings)
+        for key, role in SOURCE_ROLES.items()
+        if role.platform_gate
     }
     return [
         platform

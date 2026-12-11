@@ -45,7 +45,7 @@ class EcobeeUnifiedResumeProgramButton(EcobeeUnifiedEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Press the mapped writer exactly once through the manager."""
 
-        await self._manager.async_resume_program(
+        await self._manager.commands.async_resume_program(
             self._mapping.mapping_id,
             self._context,
         )

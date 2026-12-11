@@ -28,23 +28,23 @@ leaves that cache alone and performs
 After global setup completes, cancellation must still allow a clean entry
 reload.
 
-[hk-connection]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/components/homekit_controller/connection.py
-[hk-climate]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/components/homekit_controller/climate.py
-[hk-select]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/components/homekit_controller/select.py
-[hk-button]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/components/homekit_controller/button.py
-[hk-current-manifest]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/components/homekit_controller/manifest.json
+[hk-connection]: https://raw.githubusercontent.com/home-assistant/core/2026.12.2/homeassistant/components/homekit_controller/connection.py
+[hk-climate]: https://raw.githubusercontent.com/home-assistant/core/2026.12.2/homeassistant/components/homekit_controller/climate.py
+[hk-select]: https://raw.githubusercontent.com/home-assistant/core/2026.12.2/homeassistant/components/homekit_controller/select.py
+[hk-button]: https://raw.githubusercontent.com/home-assistant/core/2026.12.2/homeassistant/components/homekit_controller/button.py
+[hk-current-manifest]: https://raw.githubusercontent.com/home-assistant/core/2026.12.2/homeassistant/components/homekit_controller/manifest.json
 [hk-current-conversion]: https://raw.githubusercontent.com/Jc2k/aiohomekit/4.0.1/aiohomekit/model/characteristics/characteristic.py
-[hk-entity]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/components/homekit_controller/entity.py
-[ec-climate]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/components/ecobee/climate.py
-[ec-services]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/components/ecobee/services.py
-[ec-sensor]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/components/ecobee/sensor.py
-[ec-notify]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/components/ecobee/notify.py
+[hk-entity]: https://raw.githubusercontent.com/home-assistant/core/2026.12.2/homeassistant/components/homekit_controller/entity.py
+[ec-climate]: https://raw.githubusercontent.com/home-assistant/core/2026.12.2/homeassistant/components/ecobee/climate.py
+[ec-services]: https://raw.githubusercontent.com/home-assistant/core/2026.12.2/homeassistant/components/ecobee/services.py
+[ec-sensor]: https://raw.githubusercontent.com/home-assistant/core/2026.12.2/homeassistant/components/ecobee/sensor.py
+[ec-notify]: https://raw.githubusercontent.com/home-assistant/core/2026.12.2/homeassistant/components/ecobee/notify.py
 [ec-runtime]: https://www.ecobee.com/home/developer/api/documentation/v1/objects/Runtime.shtml
 [ec-air-quality]: https://www.ecobee.com/en-us/citizen/five-ways-to-improve-air-quality-in-your-home/
-[climate-base]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/components/climate/entity.py
-[notify-base]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/components/notify/__init__.py
-[device-helper]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/helpers/device.py
-[event-helper]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/helpers/event.py
+[climate-base]: https://raw.githubusercontent.com/home-assistant/core/2026.12.2/homeassistant/components/climate/entity.py
+[notify-base]: https://raw.githubusercontent.com/home-assistant/core/2026.12.2/homeassistant/components/notify/__init__.py
+[device-helper]: https://raw.githubusercontent.com/home-assistant/core/2026.12.2/homeassistant/helpers/device.py
+[event-helper]: https://raw.githubusercontent.com/home-assistant/core/2026.12.2/homeassistant/helpers/event.py
 [state-reported]: https://developers.home-assistant.io/blog/2024/03/20/state_reported_timestamp/
 
-[core-setup]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/setup.py
+[core-setup]: https://raw.githubusercontent.com/home-assistant/core/2026.12.2/homeassistant/setup.py

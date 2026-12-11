@@ -5,24 +5,37 @@ from __future__ import annotations
 import asyncio
 import tempfile
 import unittest
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
+from unittest.mock import Mock
 
 from homeassistant import loader
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.config_entries import ConfigEntries
-from homeassistant.const import ATTR_DEVICE_CLASS, ATTR_UNIT_OF_MEASUREMENT
+from homeassistant.const import (
+    ATTR_DEVICE_CLASS,
+    ATTR_UNIT_OF_MEASUREMENT,
+    EVENT_STATE_CHANGED,
+    EVENT_STATE_REPORTED,
+)
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
-from pytest_homeassistant.common import MockConfigEntry
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed_exact
 
 from custom_components.ecobee_unified.config_flow import EcobeeUnifiedConfigFlow
-from custom_components.ecobee_unified.const import CONF_MAPPINGS, DOMAIN
+from custom_components.ecobee_unified.const import (
+    CONF_MAPPINGS,
+    DOMAIN,
+    HOMEKIT_PAIR_SETTLE_SECONDS,
+)
 from custom_components.ecobee_unified.datapoints import DatapointManager
 from custom_components.ecobee_unified.issue_ids import mapping_issue_id
 from custom_components.ecobee_unified.manager import MappingManager
-from custom_components.ecobee_unified.models import MappingConfig
+from custom_components.ecobee_unified.models import CommandStatus, MappingConfig
 
 
 def unified_entry(**kwargs: Any) -> MockConfigEntry:
@@ -150,33 +163,124 @@ class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
         return calls
 
     def _assert_stopped(self, manager: MappingManager | None = None) -> None:
-        """Assert that ``async_stop`` released every subscription and cache."""
+        """Check that stopped mappings reject refresh and retain no pending commands."""
 
         manager = manager or self.manager
-        for name in (
-            "_unsub_state",
-            "_unsub_state_report",
-            "_unsub_registry",
-            "_unsub_device_registry",
-        ):
-            self.assertIsNone(getattr(manager, name), name)
-        for name in (
-            "_unsub_timeouts",
-            "_unsub_stale_refreshes",
-            "_pending_homekit_settles",
-            "_pending_temperature_mismatches",
-            "_temperature_recovery",
-            "_temperature_silence",
-            "_watched_entity_ids",
-            "_watched_device_ids",
-        ):
-            self.assertFalse(getattr(manager, name), name)
+        self.assertTrue(manager.commands.stopped)
+        self.assertFalse(manager.reload.has_undispatched_tasks())
+        self._assert_footprint_released(
+            live_fixture_manager=manager is not self.manager
+        )
+        for mapping in manager.mappings:
+            mapping_id = mapping.mapping_id
+            try:
+                snapshot = manager.snapshot(mapping_id)
+            except KeyError:
+                manager.refresh_mapping(mapping_id)
+                with self.assertRaises(KeyError):
+                    manager.snapshot(mapping_id)
+            else:
+                manager.refresh_mapping(mapping_id)
+                self.assertIs(snapshot, manager.snapshot(mapping_id))
+            self.assertIsNot(
+                CommandStatus.PENDING, manager.commands.summary(mapping_id).status
+            )
+
+    async def _advance(self, seconds: float) -> None:
+        """Fire real Core deadlines through the harness's virtual time change."""
+
+        async_fire_time_changed_exact(
+            self.hass, dt_util.utcnow() + timedelta(seconds=seconds)
+        )
+        await self.hass.async_block_till_done()
+
+    @staticmethod
+    def _scheduled_callback(
+        schedule: Mock, seconds: float
+    ) -> Callable[[datetime], None]:
+        return next(
+            call.args[2]
+            for call in reversed(schedule.call_args_list)
+            if call.args[1] == seconds
+        )
+
+    @staticmethod
+    def _fire_deadline(callback: Callable[[datetime], None]) -> None:
+        callback(dt_util.utcnow())
+
+    async def _settle_temperature(self) -> None:
+        await self._advance(HOMEKIT_PAIR_SETTLE_SECONDS + 0.01)
+
+    async def _wait_for_admission_close(self, manager: MappingManager) -> None:
+        async def closed() -> None:
+            # Stop exposes no event to await.
+            while not manager.commands.stopped:  # noqa: ASYNC110
+                await asyncio.sleep(0)
+
+        await asyncio.wait_for(closed(), 10)
+
+    async def _prepare_frozen_pair(self) -> None:
+        """Start near an agreeing value whose last precise change is old."""
+
+        self.hass.states.async_set(
+            self.homekit.entity_id, "heat", self._attributes(20.0)
+        )
+        self.hass.states.async_remove(self.homekit_temperature.entity_id)
+        self.hass.states.async_set(
+            self.homekit_temperature.entity_id,
+            "20.04",
+            {
+                ATTR_DEVICE_CLASS: SensorDeviceClass.TEMPERATURE,
+                ATTR_UNIT_OF_MEASUREMENT: "°C",
+            },
+            timestamp=(dt_util.utcnow() - timedelta(minutes=10)).timestamp(),
+        )
+        await self.hass.async_block_till_done()
+
+    async def _record_unanswered_changes(self) -> None:
+        """Deliver two old rounded changes to an active mapping."""
+
+        for seconds, temperature in ((120, 21.0), (100, 22.0)):
+            self.hass.states.async_set(
+                self.homekit.entity_id,
+                "heat",
+                self._attributes(temperature),
+                timestamp=(dt_util.utcnow() - timedelta(seconds=seconds)).timestamp(),
+            )
+            await asyncio.sleep(0)
+
+    def _runtime_footprint(self) -> dict[str, int]:
+        """Count the bus listeners a runtime can leak."""
+
+        listeners = self.hass.bus.async_listeners()
+        return {
+            event_type: listeners.get(event_type, 0)
+            for event_type in (
+                EVENT_STATE_CHANGED,
+                EVENT_STATE_REPORTED,
+                er.EVENT_ENTITY_REGISTRY_UPDATED,
+                dr.EVENT_DEVICE_REGISTRY_UPDATED,
+            )
+        }
+
+    def _assert_footprint_released(self, *, live_fixture_manager: bool) -> None:
+        """Fail when a stopped runtime left bus listeners behind.
+
+        The fixture manager's own share stays expected while it still runs.
+        """
+
+        expected = dict(self._idle_footprint)
+        if live_fixture_manager and not self.manager.commands.stopped:
+            for key, value in self._running_footprint.items():
+                expected[key] += value - self._idle_footprint[key]
+        actual = self._runtime_footprint()
+        self.assertEqual(expected, actual)
 
     def _assert_datapoints_stopped(self, datapoints: DatapointManager | None) -> None:
         assert datapoints is not None
         self.assertFalse(datapoints._running)
-        self.assertFalse(datapoints._unsub)
-        self.assertFalse(datapoints._state_unsub)
+        self.assertFalse(datapoints._watch.entity_ids)
+        self.assertIsNone(datapoints._report_unsub)
         self.assertIsNone(datapoints._timer)
 
     async def asyncSetUp(self) -> None:
@@ -282,7 +386,9 @@ class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
             self.ecobee_aqi.id,
         )
         self.manager = MappingManager(self.hass, "entry_a", (self.mapping,), {})
+        self._idle_footprint = self._runtime_footprint()
         await self.manager.async_start()
+        self._running_footprint = self._runtime_footprint()
 
     def _add_mapping_entry(self) -> MockConfigEntry:
         """Add the current-schema entry holding the fixture mapping."""

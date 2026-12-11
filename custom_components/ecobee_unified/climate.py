@@ -14,6 +14,11 @@ from homeassistant.const import PRECISION_TENTHS
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .command_service import (
+    raise_validation,
+    validate_standard_command,
+    validated_vacation_temperature,
+)
 from .const import (
     SERVICE_CREATE_VACATION,
     SERVICE_DELETE_VACATION,
@@ -21,7 +26,6 @@ from .const import (
     SERVICE_SET_SENSORS_USED_IN_CLIMATE,
 )
 from .entity import EcobeeUnifiedEntity
-from .manager_commands import raise_validation
 from .models import (
     degradation_advisories,
     degradation_problem_reasons,
@@ -272,16 +276,11 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
         self, service: str, service_data: dict[str, Any]
     ) -> None:
         mapping_id = self._mapping.mapping_id
-        expected = self._manager.validate_standard_command(
-            mapping_id, service, service_data
-        )
-        if service == "set_humidity":
-            service_data = {"humidity": expected["target_humidity"]}
-        await self._manager.async_standard_command(
+        validate_standard_command(self._snapshot, service, service_data)
+        await self._manager.commands.async_standard_command(
             mapping_id,
             service,
             service_data,
-            expected,
             self._context,
         )
 
@@ -290,7 +289,7 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
             raise_validation("unsupported_command")
         if preset_mode not in self._snapshot.preset_modes:
             raise_validation("unsupported_preset_mode")
-        await self._manager.async_set_preset_mode(
+        await self._manager.commands.async_set_preset_mode(
             self._mapping.mapping_id, preset_mode, self._context
         )
 
@@ -301,7 +300,7 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
         await self._async_standard_command("turn_on", {})
 
     async def async_resume_program(self) -> None:
-        await self._manager.async_resume_program(
+        await self._manager.commands.async_resume_program(
             self._mapping.mapping_id, self._context
         )
 
@@ -320,8 +319,8 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
         """Create one mapped Ecobee vacation without claiming confirmation."""
 
         mapping_id = self._mapping.mapping_id
-        cool = self._manager.validated_vacation_temperature(mapping_id, cool_temp)
-        heat = self._manager.validated_vacation_temperature(mapping_id, heat_temp)
+        cool = validated_vacation_temperature(self._snapshot, cool_temp)
+        heat = validated_vacation_temperature(self._snapshot, heat_temp)
         if heat > cool:
             raise_validation("invalid_vacation_temperature_range")
         # The service schema's ``int`` accepts True, so reject it here.
@@ -355,7 +354,7 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
                 if value is not None
             }
         )
-        await self._manager.async_vendor_action(
+        await self._manager.commands.async_vendor_action(
             mapping_id,
             SERVICE_CREATE_VACATION,
             service_data,
@@ -365,7 +364,7 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
     async def async_delete_vacation(self, vacation_name: str) -> None:
         """Delete one named mapped Ecobee vacation exactly once."""
 
-        await self._manager.async_vendor_action(
+        await self._manager.commands.async_vendor_action(
             self._mapping.mapping_id,
             SERVICE_DELETE_VACATION,
             {ATTR_VACATION_NAME: vacation_name},
@@ -389,7 +388,7 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
             )
             if value is not None
         }
-        await self._manager.async_vendor_action(
+        await self._manager.commands.async_vendor_action(
             self._mapping.mapping_id,
             SERVICE_SET_OCCUPANCY_MODES,
             service_data,
@@ -405,7 +404,7 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
 
         if len(device_ids) != len(set(device_ids)):
             raise_validation("invalid_sensor_selection")
-        if not self._manager.ecobee_sensor_devices_valid(
+        if not self._manager.commands.ecobee_sensor_devices_valid(
             self._mapping.mapping_id, device_ids
         ):
             raise_validation("invalid_sensor_selection")
@@ -420,7 +419,7 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
         service_data[ATTR_PRESET_MODE] = ECOBEE_BUILT_IN_PROFILE_NAMES.get(
             requested_preset.casefold(), requested_preset
         )
-        await self._manager.async_vendor_action(
+        await self._manager.commands.async_vendor_action(
             self._mapping.mapping_id,
             SERVICE_SET_SENSORS_USED_IN_CLIMATE,
             service_data,

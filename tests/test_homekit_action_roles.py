@@ -121,7 +121,7 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
         mapping = _mapping_from_input(self.hass, self._mapping_input())
         self.assertEqual(self.preset.id, mapping[CONF_HOMEKIT_PRESET_ENTITY])
         await self.hass.async_block_till_done()
-        await self.manager.async_set_preset_mode("mapping_a", "away", None)
+        await self.manager.commands.async_set_preset_mode("mapping_a", "away", None)
         self.assertEqual("away", self.calls[0].data["option"])
         self.assertEqual(
             SourceHealth.UNKNOWN,
@@ -142,7 +142,9 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
         self.assertIsNone(climate.preset_mode)
         self.assertFalse(climate.supported_features & ClimateEntityFeature.PRESET_MODE)
         with self.assertRaises(ServiceValidationError):
-            await self.manager.async_set_preset_mode("mapping_a", "fahrenheit", None)
+            await self.manager.commands.async_set_preset_mode(
+                "mapping_a", "fahrenheit", None
+            )
         self.assertFalse(self.calls)
         issue = ir.async_get(self.hass).async_get_issue(
             DOMAIN, mapping_issue_id("mapping_a")
@@ -160,7 +162,7 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
                 DOMAIN, mapping_issue_id("mapping_a")
             )
         )
-        await self.manager.async_set_preset_mode("mapping_a", "Away", None)
+        await self.manager.commands.async_set_preset_mode("mapping_a", "Away", None)
         self.assertEqual("select", self.calls[0].domain)
 
     async def test_runtime_rejects_identify_and_recovers_from_registry_event(
@@ -175,7 +177,7 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
         button = EcobeeUnifiedResumeProgramButton(self.manager, self.mapping)
         self.assertFalse(button.available)
         with self.assertRaises(ServiceValidationError):
-            await self.manager.async_resume_program("mapping_a", None)
+            await self.manager.commands.async_resume_program("mapping_a", None)
         self.assertFalse(self.calls)
         self.assertIsNotNone(
             ir.async_get(self.hass).async_get_issue(
@@ -193,7 +195,7 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
                 DOMAIN, mapping_issue_id("mapping_a")
             )
         )
-        await self.manager.async_resume_program("mapping_a", None)
+        await self.manager.commands.async_resume_program("mapping_a", None)
         self.assertEqual("button", self.calls[0].domain)
 
     async def test_dispatch_rechecks_registry_role_even_with_stale_snapshot(
@@ -202,16 +204,28 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
         """A queue delay cannot authorize an action from a previously valid role."""
 
         snapshot = self.manager.snapshot("mapping_a")
-        lock = self.manager._command_locks["mapping_a"]
-        await lock.acquire()
-        fixture_holds_lock = True
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def write_temperature(call: ServiceCall) -> None:
+            entered.set()
+            await release.wait()
+
+        self.hass.services.async_register(
+            "climate", "set_temperature", write_temperature
+        )
+        active = asyncio.create_task(
+            self.manager.commands.async_standard_command(
+                "mapping_a", "set_temperature", {"temperature": 22.0}, None
+            )
+        )
         preset_command = resume_command = None
         try:
+            await self._wait_for_fixture_event(active, entered)
             preset_command = asyncio.create_task(
-                self.manager.async_set_preset_mode("mapping_a", "Away", None)
+                self.manager.commands.async_set_preset_mode("mapping_a", "Away", None)
             )
             resume_command = asyncio.create_task(
-                self.manager.async_resume_program("mapping_a", None)
+                self.manager.commands.async_resume_program("mapping_a", None)
             )
             await asyncio.sleep(0)
             self.registry.async_update_entity(
@@ -221,8 +235,7 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
                 self.clear_hold.entity_id, original_device_class="identify"
             )
             with patch.object(self.manager, "snapshot", return_value=snapshot):
-                lock.release()
-                fixture_holds_lock = False
+                release.set()
                 outcomes = await asyncio.wait_for(
                     asyncio.gather(
                         preset_command, resume_command, return_exceptions=True
@@ -235,9 +248,8 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
             self.assertFalse(self.calls)
 
         finally:
-            if fixture_holds_lock:
-                lock.release()
-            await self._settle_fixture_tasks(preset_command, resume_command)
+            release.set()
+            await self._settle_fixture_tasks(active, preset_command, resume_command)
 
     async def test_renamed_sources_preserve_identity_and_native_dispatch(self) -> None:
         renamed_preset = self.registry.async_update_entity(
@@ -264,8 +276,8 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
         )
         self.assertEqual(self.preset.id, mapping[CONF_HOMEKIT_PRESET_ENTITY])
         self.assertEqual(self.clear_hold.id, mapping[CONF_HOMEKIT_CLEAR_HOLD_ENTITY])
-        await self.manager.async_set_preset_mode("mapping_a", "Away", None)
-        await self.manager.async_resume_program("mapping_a", None)
+        await self.manager.commands.async_set_preset_mode("mapping_a", "Away", None)
+        await self.manager.commands.async_resume_program("mapping_a", None)
         self.assertEqual(
             [
                 {"entity_id": renamed_preset.entity_id, "option": "Away"},

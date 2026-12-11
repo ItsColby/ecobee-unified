@@ -44,6 +44,6 @@ class EcobeeUnifiedNotify(EcobeeUnifiedEntity, NotifyEntity):
     async def async_send_message(self, message: str, title: str | None = None) -> None:
         """Send one message; the Ecobee backend does not support a title."""
 
-        await self._manager.async_send_notification(
+        await self._manager.commands.async_send_notification(
             self._mapping.mapping_id, message, self._context
         )

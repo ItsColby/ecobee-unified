@@ -46,7 +46,7 @@ class ReloadSilentTemperatureSourceFlow(ConfirmRepairFlow):
         ):
             return self.async_abort(reason="source_entry_missing")
         manager = cast(EcobeeUnifiedConfigEntry, entry).runtime_data.manager
-        result = await manager.async_repair_temperature_source(
+        result = await manager.reload.async_repair(
             self._mapping_id, source_entry.entry_id
         )
         if result != "success":

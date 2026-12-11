@@ -43,11 +43,12 @@ from custom_components.ecobee_unified.const import (
     DOMAIN,
     HOMEKIT_PAIR_SETTLE_SECONDS,
 )
-from custom_components.ecobee_unified.flow_mappings import OPTIONAL_SOURCE_KEYS
+from custom_components.ecobee_unified.flow_mappings import _mapping_schema
 from custom_components.ecobee_unified.flow_review import _review_details
 from custom_components.ecobee_unified.issue_ids import mapping_issue_id
 from custom_components.ecobee_unified.manager import MappingManager
 from custom_components.ecobee_unified.models import MappingConfig, SourceHealth
+from custom_components.ecobee_unified.source_contracts import SOURCE_ROLES
 
 from .runtime_fixture import CoreRuntimeTestCase, unified_entry
 
@@ -248,7 +249,9 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
                 self.assertIs(FlowResultType.FORM, result["type"])
                 self.assertEqual(error, result["errors"]["base"])
                 fields = {field.schema: field for field in result["data_schema"].schema}
-                for key in OPTIONAL_SOURCE_KEYS:
+                for key, role in SOURCE_ROLES.items():
+                    if role.required:
+                        continue
                     self.assertIsNone(fields[key].description["suggested_value"])
                 self.assertEqual(original_data, dict(entry.data))
                 if error == "invalid_name":
@@ -271,7 +274,13 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
         self.assertEqual(mapping.mapping_id, saved[CONF_MAPPING_ID])
         self.assertEqual(future_mapping, saved["future_mapping"])
         self.assertEqual(original_data["future_entry"], entry.data["future_entry"])
-        self.assertTrue(all(key not in saved for key in OPTIONAL_SOURCE_KEYS))
+        self.assertTrue(
+            all(
+                key not in saved
+                for key, role in SOURCE_ROLES.items()
+                if not role.required
+            )
+        )
 
     async def test_options_error_preserves_both_submitted_timings(self) -> None:
         original_options = {
@@ -729,7 +738,7 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
 
     async def test_review_labels_every_optional_source(self) -> None:
         """A mapping source without a review label fails here, not in a user's flow."""
-        keys = (CONF_HOMEKIT_ENTITY, CONF_ECOBEE_ENTITY, *OPTIONAL_SOURCE_KEYS)
+        keys = SOURCE_ROLES.keys()
         row = {CONF_NAME: "Review", **{key: f"sensor.{key}" for key in keys}}
         details = _review_details(self.hass, CONF_MAPPINGS, row, set())
         self.assertEqual(
@@ -742,6 +751,8 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
             CONF_MAPPING_ID,
             CONF_NAME,
         }
+        self.assertEqual(sources, SOURCE_ROLES.keys())
         self.assertEqual(
-            {CONF_HOMEKIT_ENTITY, CONF_ECOBEE_ENTITY, *OPTIONAL_SOURCE_KEYS}, sources
+            {CONF_NAME, *sources},
+            {marker.schema for marker in _mapping_schema({}).schema},
         )

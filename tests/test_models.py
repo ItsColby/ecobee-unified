@@ -9,6 +9,7 @@ from math import inf, nan
 from custom_components.ecobee_unified.models import (
     CommandStatus,
     CommandSummary,
+    NotEqual,
     RawSource,
     SourceHealth,
     build_snapshot,
@@ -438,9 +439,9 @@ class SnapshotTests(unittest.TestCase):
             ("hvac differs", "heat", "auto", {"hvac_mode": "cool"}, False),
             ("fan matches", "cool", "on", {"fan_mode": "on"}, True),
             ("fan differs", "cool", "auto", {"fan_mode": "on"}, False),
-            ("turn on matches", "heat", "auto", {"hvac_mode": "__not_off__"}, True),
-            ("still off", "off", "auto", {"hvac_mode": "__not_off__"}, False),
-            ("no report", None, None, {"hvac_mode": "__not_off__"}, False),
+            ("turn on matches", "heat", "auto", {"hvac_mode": NotEqual("off")}, True),
+            ("still off", "off", "auto", {"hvac_mode": NotEqual("off")}, False),
+            ("no report", None, None, {"hvac_mode": NotEqual("off")}, False),
             ("turn off matches", "off", "auto", {"hvac_mode": "off"}, True),
             ("still on", "heat", "auto", {"hvac_mode": "off"}, False),
         ):
@@ -544,11 +545,12 @@ class SnapshotTests(unittest.TestCase):
                 {"options": [f"mode_{index}" for index in range(20)]},
                 health=SourceHealth.HEALTHY,
             ),
-            RawSource("42", health=SourceHealth.HEALTHY),
-            RawSource(None, health=SourceHealth.UNAVAILABLE),
-            None,
-            CommandSummary(2, "set_temperature", CommandStatus.PENDING, 3),
+            command=CommandSummary(2, "set_temperature", CommandStatus.PENDING, 3),
             homekit_preset_writable=True,
+            cloud_sensors={
+                "air_quality_index": RawSource("42", health=SourceHealth.HEALTHY),
+                "co2": RawSource(None, health=SourceHealth.UNAVAILABLE),
+            },
         )
         self.assertTrue(snapshot.available)
         self.assertEqual(8, len(snapshot.active_sensors))
@@ -570,7 +572,7 @@ class SnapshotTests(unittest.TestCase):
             source("heat", {"current_temperature": 20.0}),
             source("heat", {"current_temperature": 21.0}),
             homekit_preset=None,
-            co2=RawSource(None, health=SourceHealth.MISSING),
+            cloud_sensors={"co2": RawSource(None, health=SourceHealth.MISSING)},
         )
 
         self.assertNotIn("homekit_preset", snapshot.source_health)
@@ -628,19 +630,23 @@ class SnapshotTests(unittest.TestCase):
             "ecobee": source("heat", {"current_temperature": 21.0}),
         }
         unhealthy = RawSource("unknown", health=SourceHealth.UNKNOWN)
-        for source_name in (
-            "homekit",
-            "ecobee",
-            "homekit_preset",
-            "homekit_temperature",
-            "voc",
+        for source_name, sources in (
+            ("homekit", {"homekit": unhealthy}),
+            ("ecobee", {"ecobee": unhealthy}),
+            (
+                "homekit_preset",
+                {
+                    "homekit_preset": replace(
+                        unhealthy, attributes={"options": ["Home", "Away"]}
+                    )
+                },
+            ),
+            ("homekit_temperature", {"homekit_temperature": unhealthy}),
+            ("voc", {"cloud_sensors": {"voc": unhealthy}}),
         ):
             with self.subTest(source=source_name):
-                report = unhealthy
-                if source_name == "homekit_preset":
-                    report = replace(report, attributes={"options": ["Home", "Away"]})
                 snapshot = build_snapshot(
-                    **(healthy | {source_name: report}),
+                    **(healthy | sources),
                     homekit_preset_writable=False,
                 )
                 self.assertEqual(

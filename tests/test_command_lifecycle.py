@@ -6,7 +6,6 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import timedelta
 from inspect import iscoroutine
 from unittest.mock import Mock, patch
 
@@ -16,7 +15,6 @@ from homeassistant.core import Event, ServiceCall
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import (
     MockModule,
     mock_integration,
@@ -27,13 +25,13 @@ from custom_components.ecobee_unified.climate import EcobeeUnifiedClimate
 from custom_components.ecobee_unified.const import (
     CONF_MAPPINGS,
     CONF_RELOAD_SILENT_TEMPERATURE_SOURCE,
+    DEFAULT_CONFIRMATION_SECONDS,
     DOMAIN,
     HOMEKIT_SOURCE_DOMAIN,
 )
 from custom_components.ecobee_unified.issue_ids import silent_temperature_issue_id
 from custom_components.ecobee_unified.manager import MappingManager
 from custom_components.ecobee_unified.models import CommandStatus
-from custom_components.ecobee_unified.temperature_quality import TemperatureSilence
 
 from .runtime_fixture import CoreRuntimeTestCase, unified_entry
 
@@ -46,13 +44,7 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
         self.mapping = replace(
             self.mapping, homekit_temperature_entity=self.homekit_temperature.id
         )
-        self.hass.states.async_remove(self.homekit_temperature.entity_id)
-        self.hass.states.async_set(
-            self.homekit_temperature.entity_id,
-            "20.04",
-            {"device_class": "temperature", "unit_of_measurement": "°C"},
-            timestamp=(dt_util.utcnow() - timedelta(minutes=10)).timestamp(),
-        )
+        await self._prepare_frozen_pair()
         sibling = replace(
             self.mapping, mapping_id="mapping_b", homekit_temperature_entity=None
         )
@@ -64,13 +56,6 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
         )
         await self.manager.async_start()
         await self.hass.async_block_till_done()
-        silence = TemperatureSilence()
-        for seconds in (120, 100):
-            silence.climate_changed(
-                self.manager._temperature_source_identity(self.mapping),
-                dt_util.utcnow() - timedelta(seconds=seconds),
-            )
-        self.manager._temperature_silence["mapping_a"] = silence
 
     async def test_recovery_waits_for_admission_dispatch_queue_and_confirmation(
         self,
@@ -97,12 +82,11 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                     try:
                         active = asyncio.create_task(self._command(kind))
                         await self._wait_for_fixture_event(active, started)
+                        await self._record_unanswered_changes()
                         reload.assert_not_awaited()
                         queued = asyncio.create_task(self._command(kind))
                         await asyncio.sleep(0)
-                        self.assertEqual(
-                            2, self.manager._admitted_commands["mapping_a"]
-                        )
+                        self.assertFalse(queued.done())
                         self.manager.refresh_mapping("mapping_a")
                         reload.assert_not_awaited()
                         release.set()
@@ -113,49 +97,66 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                             self.assertIsNotNone(
                                 issues.async_get_issue(DOMAIN, issue_id)
                             )
-                            revision = self.manager._tracker.pending_revision(
-                                "mapping_a"
-                            )
-                            assert revision is not None
-                            self.manager._handle_timeout("mapping_a", revision)
+                            await self._advance(DEFAULT_CONFIRMATION_SECONDS + 0.01)
                         await self.hass.async_block_till_done()
                         reload.assert_awaited_once_with(self.homekit.config_entry_id)
                         self.assertIsNone(issues.async_get_issue(DOMAIN, issue_id))
-                        self.assertFalse(self.manager._temperature_reload_tasks)
-                        self.assertFalse(self.manager._reloading_sources)
+
+                        self.assertFalse(
+                            self.manager.reload.is_reloading(
+                                self.homekit.config_entry_id
+                            )
+                        )
                     finally:
                         release.set()
                         await self._settle_fixture_tasks(active, queued)
 
     async def test_sibling_command_admission_blocks_source_recovery(self) -> None:
-        for name, already_scheduled in (
-            ("admitted before scheduling", False),
-            ("admitted after scheduling", True),
-        ):
-            with self.subTest(name):
+        for already_scheduled in (False, True):
+            with self.subTest(already_scheduled=already_scheduled):
                 await self._enable_temperature_recovery()
+                entered, release = asyncio.Event(), asyncio.Event()
+
+                async def writer(call, *, entered=entered, release=release):
+                    entered.set()
+                    await release.wait()
+
+                async def sibling_command(*, already_scheduled=already_scheduled):
+                    if already_scheduled:
+                        self.manager.refresh_mapping("mapping_a")
+                    await self.manager.commands.async_resume_program("mapping_b", None)
+
+                self._register_writer("resume", writer)
+                active = None
                 with patch.object(
                     self.hass.config_entries, "async_reload", return_value=True
                 ) as reload:
-                    if already_scheduled:
-                        self.manager.refresh_mapping("mapping_a")
-                        self.assertTrue(self.manager._temperature_reload_tasks)
-                    async with self.manager._command_slot("mapping_b"):
+                    try:
+                        if already_scheduled:
+                            await self._record_unanswered_changes()
+                        active = asyncio.create_task(sibling_command())
+                        await self._wait_for_fixture_event(active, entered)
                         if not already_scheduled:
+                            await self._record_unanswered_changes()
                             self.manager.refresh_mapping("mapping_a")
-                        await asyncio.sleep(0)
                         reload.assert_not_awaited()
-                    await self.hass.async_block_till_done()
-                    reload.assert_awaited_once_with(self.homekit.config_entry_id)
+                        release.set()
+                        await active
+                        await self.hass.async_block_till_done()
+                        reload.assert_awaited_once_with(self.homekit.config_entry_id)
+                    finally:
+                        release.set()
+                        await self._settle_fixture_tasks(active)
 
     async def test_sibling_confirmation_blocks_recovery_until_observed(self) -> None:
         await self._enable_temperature_recovery()
         issues = ir.async_get(self.hass)
         issue_id = silent_temperature_issue_id("mapping_a")
-        revision = self.manager._tracker.begin(
-            "mapping_b", "set_temperature", {"target_temperature": 22.0}
+        self._capture_service("climate", "set_temperature")
+        await self.manager.commands.async_standard_command(
+            "mapping_b", "set_temperature", {"temperature": 22.0}, None
         )
-        self.manager._tracker.accept_write("mapping_b", revision)
+        await self._record_unanswered_changes()
         with patch.object(
             self.hass.config_entries, "async_reload", return_value=True
         ) as reload:
@@ -177,18 +178,20 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
 
     async def test_stop_cancels_deferred_recovery_before_dispatch(self) -> None:
         await self._enable_temperature_recovery()
+        await self._record_unanswered_changes()
         issues = ir.async_get(self.hass)
         issue_id = silent_temperature_issue_id("mapping_a")
         with patch.object(self.hass.config_entries, "async_reload") as reload:
             self.manager.refresh_mapping("mapping_a")
-            self.assertTrue(self.manager._temperature_reload_tasks)
             self.assertIsNotNone(issues.async_get_issue(DOMAIN, issue_id))
             await self.manager.async_stop()
             await self.hass.async_block_till_done()
             reload.assert_not_awaited()
             self.assertIsNone(issues.async_get_issue(DOMAIN, issue_id))
-            self.assertFalse(self.manager._temperature_reload_tasks)
-            self.assertFalse(self.manager._reloading_sources)
+
+            self.assertFalse(
+                self.manager.reload.is_reloading(self.homekit.config_entry_id)
+            )
 
     async def test_running_recovery_rejects_writers_and_cleans_up(self) -> None:
         for result in (True, False):
@@ -206,10 +209,13 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                 with patch.object(
                     self.hass.config_entries, "async_reload", side_effect=recover
                 ) as reload:
+                    await self._record_unanswered_changes()
                     self.manager.refresh_mapping("mapping_a")
-                    task = self.manager._temperature_reload_tasks[
-                        self.homekit.config_entry_id
-                    ]
+                    task = asyncio.create_task(
+                        self.manager.reload.async_repair(
+                            "mapping_a", self.homekit.config_entry_id
+                        )
+                    )
                     await self._wait_for_fixture_event(task, started)
                     for kind in (
                         "standard",
@@ -241,8 +247,10 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                         DOMAIN, silent_temperature_issue_id("mapping_a")
                     )
                     self.assertEqual(result is False, issue is not None)
-                    self.assertFalse(self.manager._temperature_reload_tasks)
-                    self.assertFalse(self.manager._reloading_sources)
+
+                    self.assertFalse(
+                        self.manager.reload.is_reloading(self.homekit.config_entry_id)
+                    )
                     reload.assert_awaited_once()
 
     async def test_native_source_reload_finishes_during_unified_unload(self) -> None:
@@ -251,7 +259,6 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
         for phase in ("unload", "setup"):
             with self.subTest(phase=phase):
                 await self._enable_temperature_recovery()
-                silence = self.manager._temperature_silence["mapping_a"]
                 await self.manager.async_stop()
                 entry = unified_entry(
                     data={CONF_MAPPINGS: [self.mapping.as_dict()]},
@@ -262,7 +269,6 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                     await self.hass.config_entries.async_setup(entry.entry_id)
                 )
                 self.manager = entry.runtime_data.manager
-                self.manager._temperature_silence["mapping_a"] = silence
                 source = self.hass.config_entries.async_get_entry(
                     self.homekit.config_entry_id
                 )
@@ -308,10 +314,13 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                 recovery = stop = None
                 with patch.object(source, "async_migrate", return_value=True):
                     try:
+                        await self._record_unanswered_changes()
                         self.manager.refresh_mapping("mapping_a")
-                        recovery = self.manager._temperature_reload_tasks[
-                            source.entry_id
-                        ]
+                        recovery = asyncio.create_task(
+                            self.manager.reload.async_repair(
+                                "mapping_a", source.entry_id
+                            )
+                        )
                         await self._wait_for_fixture_event(recovery, entered)
                         self.assertIs(
                             ConfigEntryState.UNLOAD_IN_PROGRESS
@@ -323,11 +332,13 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                             self.hass.config_entries.async_unload(entry.entry_id)
                         )
                         # Platform teardown may await Core; wait for manager admission to close.
-                        await self._wait_for_fixture_event(stop, self.manager._stopped)
+                        await self._wait_for_admission_close(self.manager)
                         self._assert_stopped()
                         self.assertFalse(recovery.done())
                         self.assertFalse(stop.done())
-                        self.assertIn(source.entry_id, self.manager._reloading_sources)
+                        self.assertTrue(
+                            self.manager.reload.is_reloading(source.entry_id)
+                        )
                         with self.assertRaises(ServiceValidationError) as error:
                             await self._command("standard")
                         self.assertEqual(
@@ -347,8 +358,12 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                         self.assertIs(ConfigEntryState.LOADED, source.state)
                         self.assertTrue(source.state.recoverable)
                         self.assertFalse(source.setup_lock.locked())
-                        self.assertFalse(self.manager._temperature_reload_tasks)
-                        self.assertFalse(self.manager._reloading_sources)
+
+                        self.assertFalse(
+                            self.manager.reload.is_reloading(
+                                self.homekit.config_entry_id
+                            )
+                        )
                         self.assertEqual(["unload", "setup"], calls)
                         self.assertTrue(
                             await self.hass.config_entries.async_reload(source.entry_id)
@@ -377,25 +392,26 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
     async def _command(self, kind: str, manager: MappingManager | None = None) -> None:
         manager = manager or self.manager
         if kind == "standard":
-            await manager.async_standard_command(
+            await manager.commands.async_standard_command(
                 "mapping_a",
                 "set_temperature",
                 {"temperature": 22.0},
-                {"target_temperature": 22.0},
                 None,
             )
         elif kind == "vendor":
-            await manager.async_set_minimum_fan_runtime("mapping_a", 20, None)
+            await manager.commands.async_set_minimum_fan_runtime("mapping_a", 20, None)
         elif kind == "action":
-            await manager.async_vendor_action(
+            await manager.commands.async_vendor_action(
                 "mapping_a", "set_occupancy_modes", {"follow_me": True}, None
             )
         elif kind == "resume":
-            await manager.async_resume_program("mapping_a", None)
+            await manager.commands.async_resume_program("mapping_a", None)
         elif kind == "preset":
-            await manager.async_set_preset_mode("mapping_a", "Away", None)
+            await manager.commands.async_set_preset_mode("mapping_a", "Away", None)
         else:
-            await manager.async_send_notification("mapping_a", "Test message", None)
+            await manager.commands.async_send_notification(
+                "mapping_a", "Test message", None
+            )
 
     def _register_writer(self, kind: str, writer) -> None:
         domain, service = {
@@ -418,12 +434,13 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
         for kind in kinds:
             self._register_writer(kind, writer)
         await self.manager.async_stop()
-        with self.assertRaises(ServiceValidationError) as error:
-            self.manager._require_source_available("mapping_a")
-        self.assertEqual("command_unavailable", error.exception.translation_key)
         for kind in kinds:
-            with self.subTest(kind=kind), self.assertRaises(ServiceValidationError):
+            with (
+                self.subTest(kind=kind),
+                self.assertRaises(ServiceValidationError) as error,
+            ):
                 await self._command(kind)
+            self.assertEqual("command_unavailable", error.exception.translation_key)
         self.assertFalse(calls)
         self._assert_stopped()
 
@@ -459,7 +476,9 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
             for service in services:
                 self.hass.services.async_register(domain, service, capture)
         active = asyncio.create_task(
-            self.manager.async_send_notification("mapping_a", "Test message", None)
+            self.manager.commands.async_send_notification(
+                "mapping_a", "Test message", None
+            )
         )
         queued = None
         try:
@@ -479,6 +498,10 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
     async def test_queued_standard_commands_revalidate_current_writer_contracts(
         self,
     ) -> None:
+        with patch(
+            "custom_components.ecobee_unified.source_watch.async_track_state_change_event"
+        ):
+            await self._new_manager()
         attributes = self._attributes(20.0) | {
             "supported_features": int(
                 ClimateEntityFeature.TARGET_TEMPERATURE
@@ -573,11 +596,6 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                 command = getattr(climate, f"async_{service}")(**payload)
                 async with self._queued_command(command) as (queued, calls, release):
                     previous = self.manager.snapshot("mapping_a").command
-                    # Keep the cached snapshot old: dispatch must read current
-                    # source state even before its normal callback runs.
-                    assert self.manager._unsub_state is not None
-                    self.manager._unsub_state()
-                    self.manager._unsub_state = None
                     self.hass.states.async_set(
                         self.homekit.entity_id, "heat", attributes | changed
                     )
@@ -589,8 +607,6 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                     self.assertEqual(
                         previous, self.manager.snapshot("mapping_a").command
                     )
-                    self.assertFalse(self.manager._command_locks["mapping_a"].locked())
-                self.manager._subscribe_states()
 
     async def test_queued_vendor_actions_revalidate_bounds_and_device_ownership(
         self,
@@ -661,7 +677,9 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
             lambda: climate.async_set_temperature(temperature=huge),
             lambda: climate.async_set_humidity(huge),
             lambda: climate.async_create_vacation("Trip", huge, 20),
-            lambda: self.manager.async_set_minimum_fan_runtime("mapping_a", huge, None),
+            lambda: self.manager.commands.async_set_minimum_fan_runtime(
+                "mapping_a", huge, None
+            ),
         ):
             with self.assertRaises(ServiceValidationError):
                 await command()
@@ -720,7 +738,7 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                                 "custom_components.ecobee_unified.manager.async_dispatcher_send"
                             ) as publish,
                             patch.object(
-                                self.manager, "_subscribe_state_reports"
+                                self.manager, "resubscribe_reports"
                             ) as subscribe,
                             patch.object(self.manager, "refresh_mapping") as refresh,
                         ):
@@ -777,8 +795,8 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                         with (
                             patch.object(
                                 self.manager,
-                                "_subscribe_state_reports",
-                                wraps=self.manager._subscribe_state_reports,
+                                "resubscribe_reports",
+                                wraps=self.manager.resubscribe_reports,
                             ) as subscribe,
                             patch.object(
                                 self.manager,
@@ -804,7 +822,9 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                                     "mapping_a"
                                 ).status,
                             )
-                            self.assertFalse(self.manager._unsub_timeouts)
+                            self.assertIsNone(
+                                self.manager.commands.pending_revision("mapping_a")
+                            )
                             if not stop:
                                 self.assertIs(
                                     CommandStatus.UNCONFIRMED,
@@ -812,7 +832,9 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                                 )
                         self.assertEqual(1, len(calls))
                         self.assertFalse(
-                            self.manager._command_locks["mapping_a"].locked()
+                            self.manager.commands.has_commands(
+                                self.homekit.config_entry_id
+                            )
                         )
                         if stop:
                             self._assert_stopped()
@@ -871,7 +893,7 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                     with self.assertRaises(asyncio.CancelledError):
                         await asyncio.wait_for(asyncio.shield(active), timeout=1)
                     self.assertEqual(1, len(calls))
-                    self.assertFalse(self.manager._command_locks["mapping_a"].locked())
+
                     self.assertTrue(active.cancelled())
                     if kind != "notification":
                         summary = self.manager.diagnostic_command_summary("mapping_a")
@@ -897,6 +919,25 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
     async def test_already_queued_source_events_cannot_revive_stopped_manager(
         self,
     ) -> None:
+        bus_class = type(self.hass.bus)
+        with (
+            patch(
+                "custom_components.ecobee_unified.source_watch.async_track_state_change_event"
+            ) as state,
+            patch.object(
+                bus_class,
+                "async_listen",
+                autospec=True,
+                side_effect=bus_class.async_listen,
+            ) as listen,
+        ):
+            await self._new_manager()
+        listeners = {
+            call.args[1]: call.args[2]
+            for call in listen.call_args_list
+            if len(call.args) >= 3
+        }
+        state_handler = state.call_args.args[2]
         entity_id = self.homekit.entity_id
         device_id = self.homekit.device_id
         assert device_id is not None
@@ -908,7 +949,7 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
         for name, handler, event, effect in (
             (
                 "state change",
-                self.manager._handle_state_event,
+                state_handler,
                 Event(
                     "state_changed",
                     {
@@ -917,11 +958,11 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                         "new_state": new_state,
                     },
                 ),
-                "refresh_mapping",
+                (self.manager, "refresh_mapping"),
             ),
             (
                 "entity registry update",
-                self.manager._handle_entity_registry_event,
+                listeners["entity_registry_updated"],
                 Event(
                     "entity_registry_updated",
                     {
@@ -930,11 +971,11 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                         "changes": {"name": "Old name"},
                     },
                 ),
-                "_subscribe_states",
+                (self.manager._watch, "subscribe"),
             ),
             (
                 "device registry update",
-                self.manager._handle_device_registry_event,
+                listeners["device_registry_updated"],
                 Event(
                     "device_registry_updated",
                     {
@@ -943,14 +984,12 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                         "changes": {"name": "Old name"},
                     },
                 ),
-                "_subscribe_states",
+                (self.manager._watch, "subscribe"),
             ),
         ):
             with (
                 self.subTest(name),
-                patch.object(self.manager, "_watched_entity_ids", {entity_id}),
-                patch.object(self.manager, "_watched_device_ids", {device_id}),
-                patch.object(self.manager, effect) as handle,
+                patch.object(*effect) as handle,
                 patch(
                     "custom_components.ecobee_unified.manager.async_dispatcher_send"
                 ) as publish,
@@ -1004,9 +1043,9 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                 await asyncio.wait_for(asyncio.shield(active), timeout=1)
                 publish.assert_not_called()
             self.assertEqual(1, len(calls))
-            self._assert_stopped(manager)
             self.assertIsNot(manager, entry.runtime_data.manager)
             self.assertTrue(await self.hass.config_entries.async_unload(entry.entry_id))
+            self._assert_stopped(manager)
 
         finally:
             release.set()
@@ -1078,15 +1117,14 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
 
                         async def command(is_preset=is_preset) -> None:
                             if is_preset:
-                                await self.manager.async_set_preset_mode(
+                                await self.manager.commands.async_set_preset_mode(
                                     "mapping_a", "Away", None
                                 )
                             else:
-                                await self.manager.async_standard_command(
+                                await self.manager.commands.async_standard_command(
                                     "mapping_a",
                                     "set_humidity",
                                     {"humidity": 40},
-                                    {"target_humidity": 40},
                                     None,
                                 )
 
@@ -1101,7 +1139,9 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                             CommandStatus.FAILED if fail else CommandStatus.CONFIRMED,
                             summary.status,
                         )
-                        self.assertFalse(self.manager._unsub_timeouts)
+                        self.assertIsNone(
+                            self.manager.commands.pending_revision("mapping_a")
+                        )
                         self.assertEqual(1, len(calls))
 
     async def test_preset_rejects_cloud_confirmation_then_accepts_local_report(
@@ -1116,7 +1156,7 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
             self.homekit_preset.entity_id, "Away", preset_attributes
         )
         await self.hass.async_block_till_done()
-        await self.manager.async_set_preset_mode("mapping_a", "Away", None)
+        await self.manager.commands.async_set_preset_mode("mapping_a", "Away", None)
         cloud = self.hass.states.get(self.ecobee.entity_id)
         assert cloud is not None
         self.hass.states.async_set(cloud.entity_id, cloud.state, cloud.attributes)

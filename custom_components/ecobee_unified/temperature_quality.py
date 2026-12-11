@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import isclose
 
@@ -30,12 +30,60 @@ class TemperatureObservation:
         )
 
 
-@dataclass(slots=True)
-class TemperatureRecovery:
-    """Retain confirmed contrary evidence until the same source proves recovery."""
+@dataclass(frozen=True, slots=True)
+class TemperatureVerdict:
+    """The precise source's current eligibility and next silence boundary."""
 
-    identity: SourceIdentity | None = None
-    rejected: TemperatureObservation | None = None
+    recovery_pending: bool
+    silent: bool
+    silence_at: datetime | None
+
+
+class PreciseTemperatureGuard:
+    """Keep mapping-local evidence without reading sources or scheduling work."""
+
+    def __init__(self) -> None:
+        self._identity: SourceIdentity | None = None
+        self._rejected: TemperatureObservation | None = None
+        self._changes: list[datetime] = []
+        self.candidate: TemperatureObservation | None = None
+
+    def _update_identity(self, identity: SourceIdentity | None) -> None:
+        if identity is not None and identity != self._identity:
+            self._identity = identity
+            self._rejected = None
+            self._changes.clear()
+            self.cancel_candidate()
+
+    def _answer_changes(self, precise_changed_at: datetime | None) -> None:
+        if precise_changed_at is not None:
+            self._changes = [
+                change for change in self._changes if change > precise_changed_at
+            ]
+
+    def climate_changed(
+        self,
+        identity: SourceIdentity | None,
+        changed_at: datetime,
+        precise_changed_at: datetime | None,
+    ) -> None:
+        """Record a rounded change after pruning any answered changes."""
+
+        self._update_identity(identity)
+        if identity is None:
+            self._changes.clear()
+            return
+        self._answer_changes(precise_changed_at)
+        if len(self._changes) < SILENT_CLIMATE_CHANGES:
+            self._changes.append(changed_at)
+
+    def cancel_candidate(self) -> None:
+        self.candidate = None
+
+    def reset_silence(self) -> None:
+        """Require fresh silence evidence after a successful reload."""
+
+        self._changes.clear()
 
     def observe(
         self,
@@ -43,69 +91,53 @@ class TemperatureRecovery:
         observation: TemperatureObservation | None,
         agrees: bool | None,
         *,
-        confirmed: bool = False,
-    ) -> bool:
-        """Return whether precision must stay blocked after this observation.
-
-        Missing data is not replacement or recovery. Confirmation belongs to the
-        manager's bounded pair-settle timer, not to report age or refresh count.
-        """
-
-        if identity is not None and identity != self.identity:
-            self.identity = identity
-            self.rejected = None
-        if observation is not None:
-            if agrees is False and confirmed:
-                self.rejected = observation
-            elif (
-                agrees is True
-                and self.rejected is not None
-                and not observation.matches(self.rejected)
-            ):
-                self.rejected = None
-        return self.rejected is not None
-
-
-@dataclass(slots=True)
-class TemperatureSilence:
-    """Count rounded climate changes that no precise report has answered."""
-
-    identity: SourceIdentity | None = None
-    changes: list[datetime] = field(default_factory=list)
-
-    def climate_changed(
-        self, identity: SourceIdentity | None, changed_at: datetime
-    ) -> None:
-        """Record one rounded climate change for this source association."""
-
-        if identity != self.identity:
-            self.identity = identity
-            self.changes.clear()
-        if identity is None:
-            return
-        self.changes.append(changed_at)
-        # Keep the oldest unanswered evidence: additional changes cannot postpone
-        # a boundary already established by the first two.
-        del self.changes[SILENT_CLIMATE_CHANGES:]
-
-    def eligibility_at(
-        self,
-        identity: SourceIdentity | None,
         precise_changed_at: datetime | None,
-    ) -> datetime | None:
-        """Return when this source qualifies as silent after pruning answers."""
+        precise_usable: bool,
+        now: datetime,
+        pair_pending: bool = False,
+        settled: bool | TemperatureObservation = False,
+    ) -> TemperatureVerdict:
+        """Project the observation, confirming disagreements only on timer fire."""
 
-        if identity is None or identity != self.identity:
-            return None
-        if precise_changed_at is not None:
-            self.changes = [
-                changed for changed in self.changes if changed > precise_changed_at
-            ]
-        if len(self.changes) < SILENT_CLIMATE_CHANGES:
-            return None
-        return self.changes[0] + timedelta(seconds=SILENT_MINIMUM_SECONDS)
+        self._update_identity(identity)
+        silence_at = None
+        if identity is not None and precise_usable:
+            self._answer_changes(precise_changed_at)
+            if len(self._changes) == SILENT_CLIMATE_CHANGES:
+                silence_at = self._changes[0] + timedelta(
+                    seconds=SILENT_MINIMUM_SECONDS
+                )
+        if silence_at is not None and now >= silence_at:
+            self.cancel_candidate()
+            return TemperatureVerdict(False, True, None)
 
-    def reset(self) -> None:
-        """Require fresh evidence after a recovery attempt."""
+        if observation is None or agrees is not False:
+            self.cancel_candidate()
+            if (
+                observation is not None
+                and agrees is True
+                and self._rejected is not None
+                and not observation.matches(self._rejected)
+            ):
+                self._rejected = None
+        else:
+            self._observe_disagreement(observation, pair_pending, settled)
+        recovery_pending = self._rejected is not None
+        return TemperatureVerdict(recovery_pending, False, silence_at)
 
-        self.changes.clear()
+    def _observe_disagreement(
+        self,
+        observation: TemperatureObservation,
+        pair_pending: bool,
+        settled: bool | TemperatureObservation,
+    ) -> None:
+        if settled is True or (
+            isinstance(settled, TemperatureObservation) and observation.matches(settled)
+        ):
+            self._rejected = observation
+        if pair_pending or (
+            self._rejected is not None and observation.matches(self._rejected)
+        ):
+            self.cancel_candidate()
+        elif self.candidate is None or not observation.matches(self.candidate):
+            self.candidate = observation

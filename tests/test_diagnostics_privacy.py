@@ -1,6 +1,7 @@
 """Privacy of the complete Home Assistant diagnostics download."""
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -10,12 +11,75 @@ from custom_components.ecobee_unified.const import DOMAIN
 from custom_components.ecobee_unified.diagnostics import (
     async_get_config_entry_diagnostics,
 )
+from custom_components.ecobee_unified.manager import MappingManager
 from custom_components.ecobee_unified.runtime import EcobeeUnifiedRuntime
 
 from .runtime_fixture import CoreRuntimeTestCase, unified_entry
 
 
 class DiagnosticsPrivacyTests(CoreRuntimeTestCase):
+    async def test_populated_mapping_exports_only_allow_listed_diagnostics(
+        self,
+    ) -> None:
+        await self.manager.async_stop()
+        mapping = replace(self.mapping, name="Private mapping marker")
+        entry = unified_entry(unique_id=DOMAIN)
+        entry.add_to_hass(self.hass)
+        self.hass.states.async_set(
+            self.ecobee.entity_id,
+            "heat",
+            self._attributes(23.4567)
+            | {
+                "preset_mode": "Private preset marker",
+                "active_sensors": ["Private comfort sensor marker"],
+                "message": "Private notification marker",
+            },
+        )
+        self.manager = MappingManager(self.hass, entry.entry_id, (mapping,), {})
+        await self.manager.async_start()
+        entry.runtime_data = EcobeeUnifiedRuntime(self.manager)
+
+        bundle = await async_get_config_entry_diagnostics(self.hass, entry)
+
+        self.assertEqual({"entry", "mappings", "datapoints"}, bundle.keys())
+        (exported,) = bundle["mappings"]
+        self.assertEqual(
+            {
+                "mapping",
+                "available",
+                "homekit_writable",
+                "source_health",
+                "source_age_seconds",
+                "field_sources",
+                "problem_reasons",
+                "advisories",
+                "capabilities",
+                "command",
+            },
+            exported.keys(),
+        )
+        self.assertEqual(
+            {"revision", "operation", "status", "age_seconds"},
+            exported["command"].keys(),
+        )
+        self.assertEqual("mapping_1", exported["mapping"])
+        self.assertTrue(exported["available"])
+        rendered = json.dumps(bundle)
+        for private in (
+            mapping.name,
+            mapping.mapping_id,
+            self.homekit.entity_id,
+            self.ecobee.entity_id,
+            self.homekit.id,
+            self.ecobee.id,
+            "23.4567",
+            "Private preset marker",
+            "Private comfort sensor marker",
+            "Private notification marker",
+        ):
+            with self.subTest(private=private):
+                self.assertNotIn(private, rendered)
+
     async def test_download_omits_mapping_ids_in_both_active_repairs(self) -> None:
         marker = self.mapping.mapping_id
         entry = unified_entry(unique_id=DOMAIN)

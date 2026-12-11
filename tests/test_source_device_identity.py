@@ -7,7 +7,12 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.ecobee_unified.source_contracts import _device_for_reference
+from custom_components.ecobee_unified.source_contracts import (
+    PhysicalIdentityStatus,
+    physical_identity_status,
+)
+
+from .runtime_fixture import register_source
 
 
 async def test_only_physical_source_device_supplies_identity(
@@ -26,9 +31,12 @@ async def test_only_physical_source_device_supplies_identity(
         parent_device_id=parent.id,
         identifiers={("homekit_controller", "child_source_a")},
     )
+    ecobee = register_source(
+        hass, "ecobee", "ecobee_a", device=True, physical_identity="THERMOSTAT-A"
+    )
     for unique_id, device, expected in (
-        ("physical_source_a", parent, parent),
-        ("child_climate_a", child, None),
+        ("physical_source_a", parent, PhysicalIdentityStatus.MATCH),
+        ("child_climate_a", child, PhysicalIdentityStatus.UNPROVEN),
     ):
         entity = er.async_get(hass).async_get_or_create(
             "climate",
@@ -37,4 +45,6 @@ async def test_only_physical_source_device_supplies_identity(
             config_entry=config,
             device_id=device.id,
         )
-        assert _device_for_reference(hass, entity.id) is expected, unique_id
+        assert physical_identity_status(hass, entity.id, ecobee.id) is expected, (
+            unique_id
+        )

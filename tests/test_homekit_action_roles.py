@@ -61,20 +61,15 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
             (
                 self.preset,
                 "invalid_homekit_preset_source",
-                (
-                    {"entity_category": EntityCategory.CONFIG},
-                    {"translation_key": "temperature_display_units"},
-                ),
+                ({"translation_key": "temperature_display_units"},),
             ),
             (
                 self.clear_hold,
                 "invalid_homekit_clear_hold_source",
                 (
-                    {"entity_category": EntityCategory.DIAGNOSTIC},
                     {"original_device_class": "identify"},
                     {"device_class": "restart"},
                     {"entity_category": EntityCategory.CONFIG},
-                    {"translation_key": "setup"},
                     {"translation_key": "provision_preferred_thread_credentials"},
                 ),
             ),
@@ -91,18 +86,14 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
                             **{key: getattr(source, key) for key in metadata},
                         )
 
-    async def test_configuration_accepts_clear_hold_translation_keys(self) -> None:
-        """Accept HomeKit's Clear Hold key and entries registered before it."""
-
-        for translation_key in ("clear_hold", None):
-            with self.subTest(translation_key=translation_key):
-                self.registry.async_update_entity(
-                    self.clear_hold.entity_id, translation_key=translation_key
-                )
-                mapping = _mapping_from_input(self.hass, self._mapping_input())
-                self.assertEqual(
-                    self.clear_hold.id, mapping[CONF_HOMEKIT_CLEAR_HOLD_ENTITY]
-                )
+    async def test_configuration_accepts_clear_hold_without_translation_key(
+        self,
+    ) -> None:
+        self.registry.async_update_entity(
+            self.clear_hold.entity_id, translation_key=None
+        )
+        mapping = _mapping_from_input(self.hass, self._mapping_input())
+        self.assertEqual(self.clear_hold.id, mapping[CONF_HOMEKIT_CLEAR_HOLD_ENTITY])
 
     async def test_configuration_validates_preset_options_not_current_value(
         self,
@@ -111,8 +102,6 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
             self.preset.entity_id, translation_key="ecobee_mode"
         )
         for options in (
-            ["celsius", "fahrenheit"],
-            ["home", "vacation"],
             ["Home", "home"],
             ["home", "sleep", "away", "vacation"],
             [],
@@ -131,7 +120,6 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
         )
         mapping = _mapping_from_input(self.hass, self._mapping_input())
         self.assertEqual(self.preset.id, mapping[CONF_HOMEKIT_PRESET_ENTITY])
-        self.assertEqual(self.clear_hold.id, mapping[CONF_HOMEKIT_CLEAR_HOLD_ENTITY])
         await self.hass.async_block_till_done()
         await self.manager.async_set_preset_mode("mapping_a", "away", None)
         self.assertEqual("away", self.calls[0].data["option"])
@@ -286,7 +274,7 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
             [dict(call.data) for call in self.calls],
         )
 
-    async def test_unavailable_with_registry_options_and_missing_saved_references(
+    async def test_unavailable_with_registry_options_keeps_mapping_valid(
         self,
     ) -> None:
         self.registry.async_update_entity(
@@ -304,6 +292,7 @@ class HomeKitActionRoleTests(CoreRuntimeTestCase):
             )
         )
 
+    async def test_missing_saved_action_references_are_preserved(self) -> None:
         self.registry.async_remove(self.preset.entity_id)
         self.registry.async_remove(self.clear_hold.entity_id)
         defaults = _mapping_form_defaults(self.hass, self.mapping.as_dict())

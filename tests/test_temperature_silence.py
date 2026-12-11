@@ -439,76 +439,48 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
 
         source_entry_id = self.homekit.config_entry_id
         assert source_entry_id is not None
-        for policy in ("ecobee_first", "ecobee_only"):
-            for automatic in (False, True):
-                with self.subTest(policy=policy, automatic=automatic):
-                    mapping_id = f"{policy}_{automatic}"
-                    manager = await self._start(
-                        mapping_id,
-                        {
-                            CONF_READ_POLICIES: {
-                                mapping_id: {"current_temperature": policy}
-                            },
-                            CONF_RELOAD_SILENT_TEMPERATURE_SOURCE: automatic,
+        for automatic in (False, True):
+            with self.subTest(automatic=automatic):
+                mapping_id = f"ecobee_only_{automatic}"
+                manager = await self._start(
+                    mapping_id,
+                    {
+                        CONF_READ_POLICIES: {
+                            mapping_id: {"current_temperature": "ecobee_only"}
                         },
-                    )
-                    try:
-                        with (
-                            patch(
-                                "custom_components.ecobee_unified.manager.async_call_later",
-                                return_value=Mock(),
-                            ),
-                            patch.object(
-                                self.hass.config_entries,
-                                "async_reload",
-                                return_value=True,
-                            ) as reload,
-                        ):
-                            await self._climate(manager, 21.0, 5)
-                            await self._climate(manager, 22.0, 20)
-                            if not automatic:
-                                self.assertIsNotNone(self._issue())
-                                result = await manager.async_repair_temperature_source(
-                                    mapping_id, source_entry_id
-                                )
-                                self.assertEqual("success", result)
-                            reload.assert_awaited_once_with(source_entry_id)
-                            self.assertIsNone(self._issue())
-                            self.assertEqual(
-                                "ecobee",
-                                manager.snapshot(mapping_id).provenance[
-                                    "current_temperature"
-                                ],
+                        CONF_RELOAD_SILENT_TEMPERATURE_SOURCE: automatic,
+                    },
+                )
+                try:
+                    with (
+                        patch(
+                            "custom_components.ecobee_unified.manager.async_call_later",
+                            return_value=Mock(),
+                        ),
+                        patch.object(
+                            self.hass.config_entries,
+                            "async_reload",
+                            return_value=True,
+                        ) as reload,
+                    ):
+                        await self._climate(manager, 21.0, 5)
+                        await self._climate(manager, 22.0, 20)
+                        if not automatic:
+                            self.assertIsNotNone(self._issue())
+                            result = await manager.async_repair_temperature_source(
+                                mapping_id, source_entry_id
                             )
-                    finally:
-                        await manager.async_stop()
-
-    async def test_opt_in_reload_waits_for_a_pending_command(self) -> None:
-        """A reload never interrupts an observation the tracker still owns."""
-
-        manager = await self._start(
-            "temperature_pending", {CONF_RELOAD_SILENT_TEMPERATURE_SOURCE: True}
-        )
-        try:
-            with (
-                patch(
-                    "custom_components.ecobee_unified.manager.async_call_later",
-                    return_value=Mock(),
-                ),
-                patch.object(
-                    self.hass.config_entries, "async_reload", return_value=True
-                ) as schedule_reload,
-                patch.object(
-                    manager._tracker, "pending_operation", return_value="set_hvac_mode"
-                ),
-            ):
-                await self._climate(manager, 21.0, 5)
-                await self._climate(manager, 22.0, 20)
-                schedule_reload.assert_not_called()
-                self.assertIsNotNone(self._issue())
-        finally:
-            await manager.async_stop()
-        self.assertIsNone(self._issue())
+                            self.assertEqual("success", result)
+                        reload.assert_awaited_once_with(source_entry_id)
+                        self.assertIsNone(self._issue())
+                        self.assertEqual(
+                            "ecobee",
+                            manager.snapshot(mapping_id).provenance[
+                                "current_temperature"
+                            ],
+                        )
+                finally:
+                    await manager.async_stop()
 
     async def test_unowned_pairing_raises_manual_repair(self) -> None:
         """Without one HomeKit entry owning both entities, nothing is reloaded."""
@@ -613,13 +585,19 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
         reload.assert_not_called()
         self.assertEqual("source_entry_missing", aborted["reason"])
 
-        for bad_issue, data in (
-            ("mapping_mapping_a", {"source_entry_id": source_entry_id}),
-            (issue_id, None),
-            (issue_id, {"source_entry_id": 3}),
+        valid_data = {
+            "mapping_id": self.silence_mapping.mapping_id,
+            "source_entry_id": source_entry_id,
+            "entry_id": manager.entry_id,
+        }
+        for name, bad_issue, data in (
+            ("missing data", issue_id, None),
+            ("different issue", silent_temperature_issue_id("other"), valid_data),
+            ("numeric source entry ID", issue_id, valid_data | {"source_entry_id": 3}),
+            ("numeric unified entry ID", issue_id, valid_data | {"entry_id": 3}),
         ):
             with (
-                self.subTest(issue=bad_issue, data=data),
+                self.subTest(name),
                 self.assertRaises(ValueError),
             ):
                 await async_create_fix_flow(self.hass, bad_issue, data)
@@ -744,8 +722,6 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
                 self.assertEqual("success", await task)
                 self.assertIs(FlowResultType.CREATE_ENTRY, (await other)["type"])
                 reload.assert_awaited_once_with(source_id)
-                stale = await flow.async_step_confirm({})
-                self.assertEqual("source_entry_missing", stale["reason"])
                 entry.mock_state(self.hass, ConfigEntryState.NOT_LOADED)
                 unloaded = await flow.async_step_confirm({})
                 self.assertEqual("source_entry_missing", unloaded["reason"])

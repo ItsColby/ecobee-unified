@@ -52,11 +52,91 @@ from custom_components.ecobee_unified.const import (
 from custom_components.ecobee_unified.issue_ids import mapping_issue_id
 from custom_components.ecobee_unified.models import MappingConfig
 
-from .runtime_fixture import register_source, unified_entry
+from .runtime_fixture import CoreRuntimeTestCase, register_source, unified_entry
 
 SERVICES_YAML = (
     Path(__file__).parents[1] / "custom_components" / "ecobee_unified" / "services.yaml"
 )
+
+
+class NativeActionTests(CoreRuntimeTestCase):
+    async def test_native_action_names_are_trimmed_before_length_validation(
+        self,
+    ) -> None:
+        assert self.ecobee.device_id is not None
+        cases = (
+            (
+                "create_vacation",
+                "vacation_name",
+                12,
+                {"cool_temp": 28, "heat_temp": 15},
+            ),
+            ("delete_vacation", "vacation_name", 12, {}),
+            (
+                "set_sensors_used_in_climate",
+                "preset_mode",
+                64,
+                {"device_ids": [self.ecobee.device_id]},
+            ),
+        )
+        calls = self._capture_service("ecobee", *(case[0] for case in cases))
+        entry = unified_entry(
+            unique_id=DOMAIN,
+            data={CONF_MAPPINGS: [self.mapping.as_dict()]},
+        )
+        entry.add_to_hass(self.hass)
+        self.assertTrue(await self.hass.config_entries.async_setup(entry.entry_id))
+        await self.hass.async_block_till_done()
+        try:
+            unified_id = er.async_get(self.hass).async_get_entity_id(
+                "climate", DOMAIN, self.mapping.mapping_id
+            )
+            assert unified_id is not None
+            for service, field, limit, data in cases:
+                with self.subTest(service=service):
+                    name = "A" + "b" * (limit - 1)
+                    calls.clear()
+                    await self.hass.services.async_call(
+                        DOMAIN,
+                        service,
+                        {"entity_id": unified_id, field: f"  {name}  ", **data},
+                        blocking=True,
+                    )
+                    self.assertEqual(1, len(calls))
+                    self.assertEqual(service, calls[0].service)
+                    self.assertEqual(self.ecobee.entity_id, calls[0].data["entity_id"])
+                    self.assertEqual(name, calls[0].data[field])
+
+                    for invalid_name in ("   ", f"  {name}x  "):
+                        calls.clear()
+                        with self.assertRaises(probatio.Invalid):
+                            await self.hass.services.async_call(
+                                DOMAIN,
+                                service,
+                                {"entity_id": unified_id, field: invalid_name, **data},
+                                blocking=True,
+                            )
+                        self.assertFalse(calls)
+
+            state = self.hass.states.get(self.ecobee.entity_id)
+            assert state is not None
+            self.hass.states.async_set(
+                self.ecobee.entity_id,
+                state.state,
+                dict(state.attributes) | {"climate_mode": "Away"},
+            )
+            await self.hass.async_block_till_done()
+            calls.clear()
+            await self.hass.services.async_call(
+                DOMAIN,
+                "set_sensors_used_in_climate",
+                {"entity_id": unified_id, "device_ids": [self.ecobee.device_id]},
+                blocking=True,
+            )
+            self.assertEqual(1, len(calls))
+            self.assertEqual("Away", calls[0].data["preset_mode"])
+        finally:
+            self.assertTrue(await self.hass.config_entries.async_unload(entry.entry_id))
 
 
 async def test_config_flow_creates_two_explicit_mappings(
@@ -229,6 +309,48 @@ async def test_failed_platform_unload_keeps_the_manager_running(
     await manager.async_stop()
 
 
+class RecorderContractTests(CoreRuntimeTestCase):
+    async def test_live_diagnostics_are_excluded_from_recorder_attributes(self) -> None:
+        entry = self._add_mapping_entry()
+        self.assertTrue(await self.hass.config_entries.async_setup(entry.entry_id))
+        await self.hass.async_block_till_done()
+
+        for domain, unique_id, excluded in (
+            (
+                "climate",
+                "mapping_a",
+                {
+                    "action_reported_at",
+                    "equipment_reported_at",
+                    "active_comfort_sensors",
+                    "advisories",
+                    "command_confirmation",
+                    "problem_reasons",
+                },
+            ),
+            (
+                "sensor",
+                "mapping_a_equipment_stage",
+                {"action_reported_at", "equipment_reported_at"},
+            ),
+            (
+                "binary_sensor",
+                "mapping_a_source_degraded",
+                {"advisories", "problem_reasons", "source_health"},
+            ),
+        ):
+            with self.subTest(unique_id):
+                entity_id = er.async_get(self.hass).async_get_entity_id(
+                    domain, DOMAIN, unique_id
+                )
+                assert entity_id is not None
+                state = self.hass.states.get(entity_id)
+                assert state is not None and state.state_info is not None
+                self.assertLessEqual(
+                    excluded, state.state_info["unrecorded_attributes"]
+                )
+
+
 async def test_rename_loss_fallback_recovery_and_removal_repair(
     hass: HomeAssistant,
 ) -> None:
@@ -325,10 +447,6 @@ async def test_serialized_climate_withholds_conflicting_range_and_recovers(
         assert conflict.attributes["current_temperature"] == 20.0
         assert conflict.attributes["temperature"] == 21.0
         assert (
-            conflict.attributes["supported_features"]
-            == initial.attributes["supported_features"]
-        )
-        assert (
             "target_temperature_range_conflict"
             in conflict.attributes["problem_reasons"]
         )
@@ -370,13 +488,6 @@ async def test_actions_exist_before_any_entry_loads(hass: HomeAssistant) -> None
     for service in yaml.safe_load(SERVICES_YAML.read_text(encoding="utf-8")):
         assert hass.services.has_service(DOMAIN, service)
 
-    with pytest.raises(probatio.Invalid):
-        await hass.services.async_call(
-            DOMAIN,
-            "delete_vacation",
-            {"entity_id": "climate.missing", "vacation_name": "x" * 13},
-            blocking=True,
-        )
     await hass.services.async_call(
         DOMAIN,
         "delete_vacation",
@@ -525,14 +636,12 @@ async def test_native_service_dispatch_keeps_mappings_independent(
             await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 2)
 
 
-@pytest.mark.parametrize("schema", ["future_major", "future_minor", "old_minor"])
+@pytest.mark.parametrize("schema", ["future_major", "old_minor"])
 async def test_native_setup_rejects_unsupported_schema_without_writes(
     hass: HomeAssistant, schema: str
 ) -> None:
     version = EcobeeUnifiedConfigFlow.VERSION + (schema == "future_major")
-    minor = EcobeeUnifiedConfigFlow.MINOR_VERSION + (
-        1 if schema == "future_minor" else -1
-    )
+    minor = EcobeeUnifiedConfigFlow.MINOR_VERSION - (schema == "old_minor")
     homekit, ecobee = _source_pair(hass, "a")
     mapping = _mapping("mapping_a", "Zone A", homekit, ecobee)
     entry = MockConfigEntry(

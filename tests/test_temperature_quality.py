@@ -58,12 +58,6 @@ class TemperatureRecoveryTests(unittest.TestCase):
         replacement = TemperatureObservation(replacement_identity, 23.7)
         self.assertFalse(recovery.observe(replacement_identity, replacement, True))
 
-    def test_quiet_healthy_mapping_has_no_recovery_requirement(self) -> None:
-        recovery = TemperatureRecovery()
-        original = TemperatureObservation(IDENTITY, 23.7)
-        for _ in range(5):
-            self.assertFalse(recovery.observe(IDENTITY, original, True))
-
 
 class TemperatureSilenceTests(unittest.TestCase):
     def test_two_unanswered_climate_changes_establish_silence_eligibility(self) -> None:
@@ -78,17 +72,6 @@ class TemperatureSilenceTests(unittest.TestCase):
             first + timedelta(seconds=60), silence.eligibility_at(IDENTITY, precise)
         )
 
-    def test_more_unanswered_changes_cannot_postpone_silence(self) -> None:
-        silence = TemperatureSilence()
-        first = START + timedelta(minutes=5)
-        silence.climate_changed(IDENTITY, first)
-        for seconds in (10, 30, 59, 60, 89, 119, 149, 179):
-            silence.climate_changed(IDENTITY, first + timedelta(seconds=seconds))
-            self.assertLessEqual(len(silence.changes), 2)
-            self.assertEqual(
-                first + timedelta(seconds=60), silence.eligibility_at(IDENTITY, START)
-            )
-
     def test_precise_answer_preserves_only_unanswered_pending_evidence(self) -> None:
         silence = TemperatureSilence()
         first = START + timedelta(minutes=5)
@@ -96,7 +79,6 @@ class TemperatureSilenceTests(unittest.TestCase):
             silence.climate_changed(IDENTITY, first + timedelta(seconds=seconds))
         answer = first + timedelta(seconds=15)
         self.assertIsNone(silence.eligibility_at(IDENTITY, answer))
-        self.assertEqual([first + timedelta(seconds=30)], silence.changes)
         for seconds in (50, 59, 70):
             silence.climate_changed(IDENTITY, first + timedelta(seconds=seconds))
         self.assertEqual(

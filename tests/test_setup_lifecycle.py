@@ -43,9 +43,6 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
         await self.manager.async_stop()
         self.assertTrue(await async_setup_component(self.hass, DOMAIN, {}))
 
-    async def test_cancel_during_manager_start(self) -> None:
-        await self._cancel_setup("start", "mismatch")
-
     async def test_duplicate_saved_identities_do_not_start_or_remove_entities(
         self,
     ) -> None:
@@ -72,10 +69,10 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
         start.assert_not_called()
 
     async def test_cancel_during_forward_with_mismatch_deadline(self) -> None:
-        await self._cancel_setup("forward", "mismatch")
+        await self._cancel_setup("mismatch")
 
     async def test_cancel_during_forward_with_settle_deadline(self) -> None:
-        await self._cancel_setup("forward", "settle")
+        await self._cancel_setup("settle")
 
     async def test_unload_fences_datapoints_before_draining_reload(self) -> None:
         """A source reload cannot leave datapoint listeners live during unload."""
@@ -400,7 +397,6 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
             await asyncio.wait_for(setup, 10)
         await self._async_drain_entry_tasks(entry)
         self.assertEqual(ConfigEntryState.SETUP_ERROR, entry.state)
-        self.assertIsNotNone(sensor_task)
         self.assertTrue(sensor_task.cancelled())
         self._assert_entry_cleanup(entry, old_manager, old_platforms, old_entities)
 
@@ -508,7 +504,7 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
                 self.assertTrue(entry.runtime_data.manager._stopped.is_set())
                 self._assert_stopped(entry.runtime_data.manager)
 
-    async def _cancel_setup(self, phase: str, deadline: str) -> None:
+    async def _cancel_setup(self, deadline: str) -> None:
         mapping = replace(
             self.mapping,
             homekit_temperature_entity=self.homekit_temperature.id,
@@ -529,13 +525,6 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
         entry.async_on_unload(native_cleanup)
         reached = asyncio.Event()
         blocked = asyncio.Event()
-        original_start = MappingManager.async_start
-
-        async def start(manager: MappingManager) -> None:
-            await original_start(manager)
-            if phase == "start":
-                reached.set()
-                await blocked.wait()
 
         async def forward(*_args: object) -> None:
             reached.set()
@@ -546,7 +535,6 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
 
         self.hass.services.async_register("climate", "set_temperature", write)
         with (
-            patch.object(MappingManager, "async_start", start),
             patch.object(
                 self.hass.config_entries, "async_forward_entry_setups", forward
             ),

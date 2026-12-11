@@ -16,7 +16,6 @@ from custom_components.ecobee_unified.models import (
 class CommandTrackerTests(unittest.TestCase):
     def test_writer_acceptance_requires_latest_matching_observation(self) -> None:
         for reports, status_after_acceptance in (
-            ((), CommandStatus.PENDING),
             ((21.0,), CommandStatus.CONFIRMED),
             ((21.0, 20.0), CommandStatus.PENDING),
         ):

@@ -89,14 +89,10 @@ class CommandTracker:
         return self._set_status(mapping_id, revision, CommandStatus.UNCONFIRMED)
 
     def pending_revision(self, mapping_id: str) -> int | None:
-        """Return the current revision only while confirmation is pending."""
-
         command = self._pending_command(mapping_id)
         return command.revision if command is not None else None
 
     def pending_operation(self, mapping_id: str) -> str | None:
-        """Return the current operation only while confirmation is pending."""
-
         command = self._pending_command(mapping_id)
         return command.operation if command is not None else None
 

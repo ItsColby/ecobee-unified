@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from homeassistant.components.climate.const import ClimateEntityFeature
+from homeassistant.components.climate.const import ClimateEntityFeature, HVACMode
 from homeassistant.core import (
     Context,
 )
@@ -91,7 +91,7 @@ class CommandRunner(SourceReader):
         expected: Mapping[str, Any],
         context: Context | None,
     ) -> None:
-        """Call exactly one HomeKit writer and observe Ecobee without retry."""
+        """Call exactly one HomeKit writer without retry."""
 
         async with self._command_slot(mapping_id):
             mapping = self._mapping_by_id[mapping_id]
@@ -99,7 +99,7 @@ class CommandRunner(SourceReader):
             entity_id = self.resolve_entity_id(mapping.homekit_entity)
             if not snapshot.homekit_writable or entity_id is None:
                 raise_validation("homekit_writer_unavailable")
-            self._validate_standard_command(mapping_id, service, service_data)
+            self.validate_standard_command(mapping_id, service, service_data)
             await self._async_tracked_call(
                 mapping_id,
                 service,
@@ -271,18 +271,14 @@ class CommandRunner(SourceReader):
                 blocking=True,
                 context=context,
             )
-        except CancelledError:
-            if (
-                self._tracker.unconfirm(mapping_id, revision)
-                and not self._stopped.is_set()
-            ):
+        except (CancelledError, Exception) as error:
+            cancelled = isinstance(error, CancelledError)
+            transition = self._tracker.unconfirm if cancelled else self._tracker.fail
+            if transition(mapping_id, revision) and not self._stopped.is_set():
                 self._subscribe_state_reports()
                 self.refresh_mapping(mapping_id)
-            raise
-        except Exception:  # noqa: BLE001 - source services may raise arbitrary errors
-            if self._tracker.fail(mapping_id, revision) and not self._stopped.is_set():
-                self._subscribe_state_reports()
-                self.refresh_mapping(mapping_id)
+            if cancelled:
+                raise
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key=error_key,
@@ -315,7 +311,6 @@ class CommandRunner(SourceReader):
     async def _command_slot(self, mapping_id: str) -> AsyncIterator[None]:
         """Keep FIFO dispatch while rejecting queued commands promptly on stop."""
 
-        self._require_command_admission()
         self._require_source_available(mapping_id)
         self._admitted_commands[mapping_id] += 1
         lock = self._command_locks[mapping_id]
@@ -323,7 +318,6 @@ class CommandRunner(SourceReader):
         stopped = create_task(self._stopped.wait())
         try:
             await wait((acquire, stopped), return_when=FIRST_COMPLETED)
-            self._require_command_admission()
             self._require_source_available(mapping_id)
             # Source events may still be queued. Read current registry/state
             # contracts after admission, before validating or tracking an effect.
@@ -346,10 +340,10 @@ class CommandRunner(SourceReader):
                 self._admitted_commands[mapping_id] -= 1
                 self._retry_temperature_recovery()
 
-    def _validate_standard_command(
+    def validate_standard_command(
         self, mapping_id: str, service: str, service_data: Mapping[str, Any]
-    ) -> None:
-        """Recheck mutable writer contracts inside the serialized command slot."""
+    ) -> dict[str, Any]:
+        """Check the current writer contract and return confirmation values."""
 
         snapshot = self.snapshot(mapping_id)
         feature = {
@@ -360,37 +354,71 @@ class CommandRunner(SourceReader):
         }.get(service)
         if feature is not None and not snapshot.supported_features & feature:
             raise_validation("unsupported_command")
-        if service == "set_temperature":
+        expected: dict[str, Any] = (
             self._validate_temperature_command(mapping_id, service_data)
+            if service == "set_temperature"
+            else {}
+        )
         if (
             service in {"set_temperature", "set_hvac_mode"}
             and "hvac_mode" in service_data
-            and service_data["hvac_mode"] not in snapshot.hvac_modes
         ):
-            raise_validation("unsupported_hvac_mode")
-        if (
-            service == "set_fan_mode"
-            and service_data.get("fan_mode") not in snapshot.fan_modes
-        ):
-            raise_validation("unsupported_fan_mode")
+            hvac_mode = service_data["hvac_mode"]
+            if hvac_mode not in snapshot.hvac_modes:
+                raise_validation("unsupported_hvac_mode")
+            expected["hvac_mode"] = str(hvac_mode)
+        if service == "set_fan_mode":
+            fan_mode = service_data.get("fan_mode")
+            if fan_mode not in snapshot.fan_modes:
+                raise_validation("unsupported_fan_mode")
+            return {"fan_mode": fan_mode}
         if service == "set_humidity":
-            self.validated_humidity(mapping_id, service_data.get("humidity"))
+            return {
+                "target_humidity": self.validated_humidity(
+                    mapping_id, service_data.get("humidity")
+                )
+            }
+        if service == "turn_off":
+            return {"hvac_mode": HVACMode.OFF.value}
+        if service == "turn_on":
+            return {"hvac_mode": "__not_off__"}
+        return expected
 
     def _validate_temperature_command(
         self, mapping_id: str, service_data: Mapping[str, Any]
-    ) -> None:
+    ) -> dict[str, float]:
         """Validate every supplied target against the current HomeKit writer."""
 
         snapshot = self.snapshot(mapping_id)
-        for key, feature in (
-            ("temperature", ClimateEntityFeature.TARGET_TEMPERATURE),
-            ("target_temp_low", ClimateEntityFeature.TARGET_TEMPERATURE_RANGE),
-            ("target_temp_high", ClimateEntityFeature.TARGET_TEMPERATURE_RANGE),
+        expected: dict[str, float] = {}
+        for key, target, feature in (
+            (
+                "temperature",
+                "target_temperature",
+                ClimateEntityFeature.TARGET_TEMPERATURE,
+            ),
+            (
+                "target_temp_low",
+                "target_temperature_low",
+                ClimateEntityFeature.TARGET_TEMPERATURE_RANGE,
+            ),
+            (
+                "target_temp_high",
+                "target_temperature_high",
+                ClimateEntityFeature.TARGET_TEMPERATURE_RANGE,
+            ),
         ):
             if key in service_data:
                 if not snapshot.supported_features & feature:
                     raise_validation("unsupported_command")
-                self.validated_temperature(mapping_id, service_data[key])
+                expected[target] = self.validated_temperature(
+                    mapping_id, service_data[key]
+                )
+        low = expected.get("target_temperature_low")
+        high = expected.get("target_temperature_high")
+        if low is not None and high is not None and low > high:
+            raise_validation("invalid_temperature_range")
+        return expected
 
     def _validate_vendor_action(
         self, mapping_id: str, service: str, service_data: Mapping[str, Any]

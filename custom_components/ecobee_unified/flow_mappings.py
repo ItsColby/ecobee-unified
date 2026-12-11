@@ -11,7 +11,11 @@ import probatio
 from homeassistant.const import CONF_NAME
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.selector import TextSelector
+from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
+    TextSelector,
+)
 
 from .const import (
     CONF_ADD_ANOTHER,
@@ -28,13 +32,6 @@ from .const import (
 )
 from .flow_common import (
     BOOLEAN_SELECTOR,
-    ECOBEE_CLIMATE_SELECTOR,
-    ECOBEE_NOTIFY_SELECTOR,
-    ECOBEE_SENSOR_SELECTOR,
-    HOMEKIT_BUTTON_SELECTOR,
-    HOMEKIT_CLIMATE_SELECTOR,
-    HOMEKIT_SELECT_SELECTOR,
-    HOMEKIT_SENSOR_SELECTOR,
     _resolved_or_reference,
 )
 from .models import MappingConfig
@@ -47,6 +44,27 @@ from .source_contracts import (
     temperature_source_unit,
 )
 
+HOMEKIT_CLIMATE_SELECTOR = EntitySelector(
+    EntitySelectorConfig(domain="climate", integration="homekit_controller")
+)
+ECOBEE_CLIMATE_SELECTOR = EntitySelector(
+    EntitySelectorConfig(domain="climate", integration="ecobee")
+)
+HOMEKIT_SENSOR_SELECTOR = EntitySelector(
+    EntitySelectorConfig(domain="sensor", integration="homekit_controller")
+)
+ECOBEE_SENSOR_SELECTOR = EntitySelector(
+    EntitySelectorConfig(domain="sensor", integration="ecobee")
+)
+HOMEKIT_SELECT_SELECTOR = EntitySelector(
+    EntitySelectorConfig(domain="select", integration="homekit_controller")
+)
+HOMEKIT_BUTTON_SELECTOR = EntitySelector(
+    EntitySelectorConfig(domain="button", integration="homekit_controller")
+)
+ECOBEE_NOTIFY_SELECTOR = EntitySelector(
+    EntitySelectorConfig(domain="notify", integration="ecobee")
+)
 _AIR_QUALITY_FIELDS = {
     CONF_ECOBEE_AQI_ENTITY: "aqi",
     CONF_ECOBEE_CO2_ENTITY: "co2",
@@ -103,7 +121,7 @@ def _mapping_schema(
 def _mapping_from_input(
     hass: Any,
     user_input: dict[str, Any],
-    mapping_id: str | None = None,
+    *,
     preserved: MappingConfig | None = None,
 ) -> dict[str, str]:
     name = str(user_input[CONF_NAME]).strip()
@@ -136,7 +154,7 @@ def _mapping_from_input(
     ):
         raise probatio.Invalid("physical_device_identity_unproven")
     mapping = MappingConfig(
-        mapping_id=mapping_id or uuid4().hex,
+        mapping_id=(preserved.mapping_id if preserved else None) or uuid4().hex,
         name=name,
         homekit_entity=homekit_entity,
         ecobee_entity=ecobee_entity,
@@ -222,6 +240,8 @@ def _entity_reference(
     if platform == "homekit_controller" and (
         entry.device_id is None or dr.async_get(hass).async_get(entry.device_id) is None
     ):
+        if entry.id == preserve_reference:
+            return entry.id, None
         raise probatio.Invalid("homekit_device_required")
     return entry.id, entry
 
@@ -276,7 +296,7 @@ def _validate_no_duplicate_sources(
     existing: list[dict[str, str]], candidate: dict[str, str]
 ) -> None:
     candidate_optional = _validate_candidate_optional_sources(candidate)
-    candidate_name = candidate[CONF_NAME].strip().casefold()
+    candidate_name = candidate[CONF_NAME].casefold()
     for mapping in existing:
         if mapping[CONF_NAME].strip().casefold() == candidate_name:
             raise probatio.Invalid("duplicate_mapping_name")

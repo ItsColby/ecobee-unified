@@ -338,6 +338,37 @@ class NumericBoundaryTests(CoreRuntimeTestCase):
                     )
                 )
 
+    async def test_air_quality_admission_and_projection_share_numeric_bounds(
+        self,
+    ) -> None:
+        for name, contract in AIR_QUALITY_SENSOR_CONTRACTS.items():
+            field = "air_quality_index" if name == "aqi" else name
+            for state, admitted, projected in (
+                ("0", True, 0.0),
+                ("42.5", True, 42.5),
+                ("-1", False, None),
+                ("inf", False, None),
+                ("NaN", False, None),
+                ("unknown", True, None),
+                ("unavailable", True, None),
+            ):
+                with self.subTest(field=field, state=state):
+                    self.hass.states.async_set(
+                        self.ecobee_aqi.entity_id,
+                        state,
+                        {
+                            "device_class": contract.device_class,
+                            "unit_of_measurement": contract.unit,
+                        },
+                    )
+                    self.assertEqual(
+                        admitted,
+                        sensor_contract_valid(self.hass, self.ecobee_aqi.id, contract),
+                    )
+                    source = RawSource(state, health=SourceHealth.HEALTHY)
+                    snapshot = build_snapshot(climate(), climate(), **{field: source})
+                    self.assertEqual(projected, getattr(snapshot, field))
+
     async def test_voc_live_unit_and_quantity_override_native_registry_metadata(
         self,
     ) -> None:

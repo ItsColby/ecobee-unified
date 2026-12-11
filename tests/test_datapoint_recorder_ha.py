@@ -33,7 +33,7 @@ from custom_components.ecobee_unified.config_flow import _datapoint_form_default
 from custom_components.ecobee_unified.const import CONF_MAPPINGS, DOMAIN
 from custom_components.ecobee_unified.datapoints import DatapointConfig, SourceBinding
 
-from .runtime_fixture import datapoint_source, unified_entry
+from .runtime_fixture import datapoint_form, datapoint_source, unified_entry
 
 pytestmark = [
     pytest.mark.usefixtures("recorder_mock"),
@@ -290,17 +290,7 @@ def _entity_id(hass: HomeAssistant, entry: MockConfigEntry, datapoint_id: str) -
 async def _form(
     hass: HomeAssistant, entry: MockConfigEntry, edit_id: str | None
 ) -> dict[str, Any]:
-    flow = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": "reconfigure", "entry_id": entry.entry_id}
-    )
-    flow = await hass.config_entries.flow.async_configure(
-        flow["flow_id"],
-        {"next_step_id": "datapoint_edit" if edit_id else "datapoint_add"},
-    )
-    if edit_id:
-        flow = await hass.config_entries.flow.async_configure(
-            flow["flow_id"], {"datapoint_id": edit_id}
-        )
+    flow = await datapoint_form(hass, entry, edit_id=edit_id)
     assert flow["type"] is FlowResultType.FORM
     return flow
 
@@ -486,7 +476,6 @@ async def test_physical_temperature_range_edit_preserves_recorded_identity_and_f
         for value, attributes, updated in recorded_states
         if fallback_time <= updated < unavailable_time
     ]
-    assert fallback_states
     assert {float(value) for value, _ in fallback_states} == {21}
     assert {attributes["source"] for _, attributes in fallback_states} == {
         secondary.entity_id
@@ -496,7 +485,6 @@ async def test_physical_temperature_range_edit_preserves_recorded_identity_and_f
         for value, _, updated in recorded_states
         if unavailable_time <= updated < recovery_time
     ]
-    assert unavailable_states
     assert set(unavailable_states) == {"unavailable"}
     assert {
         float(value)
@@ -617,7 +605,6 @@ async def test_retained_mixed_humidity_cannot_extend_recorded_measurements(
         ]
         if updated >= transition
     ]
-    assert later_history
     assert {value for value, _ in later_history} == {"unavailable"}
     assert {attributes["unit_of_measurement"] for _, attributes in later_history} == {
         "%"

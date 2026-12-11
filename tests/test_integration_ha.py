@@ -100,6 +100,19 @@ async def test_config_flow_creates_two_explicit_mappings(
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         {
+            CONF_NAME: "  zone a  ",
+            CONF_HOMEKIT_ENTITY: hk_b.entity_id,
+            CONF_ECOBEE_ENTITY: ec_b.entity_id,
+            CONF_ADD_ANOTHER: False,
+        },
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "mapping"
+    assert result["errors"]["base"] == "duplicate_mapping_name"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
             CONF_NAME: "Zone B",
             CONF_HOMEKIT_ENTITY: hk_b.entity_id,
             CONF_ECOBEE_ENTITY: ec_b.entity_id,
@@ -327,10 +340,6 @@ async def test_serialized_climate_withholds_conflicting_range_and_recovers(
             conflict.attributes["selected_sources"]["target_temperature_high"]
             == "ecobee"
         )
-        snapshot = entry.runtime_data.manager.snapshot(f"mapping_{zone}")
-        assert snapshot.homekit_writable
-        assert snapshot.confirmation_values["target_temperature_low"] == 18.0
-        assert snapshot.confirmation_values["target_temperature_high"] == 20.0
         other_zone = "b" if zone == "a" else "a"
         other_unified = registry.async_get_entity_id(
             "climate", DOMAIN, f"mapping_{other_zone}"

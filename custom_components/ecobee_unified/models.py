@@ -250,7 +250,7 @@ class NormalizedSnapshot:
     co2: float | None
     voc: float | None
     source_health: Mapping[str, SourceHealth]
-    source_ages: Mapping[str, int | None]
+    sources_with_age: frozenset[str]
     provenance: Mapping[str, str]
     confirmation_values: Mapping[str, Any]
     degradation: tuple[str, ...]
@@ -449,12 +449,11 @@ def build_snapshot(
             else "physical_identity_unproven"
         )
 
-    hvac_policy = policies.get("hvac_mode", DEFAULT_READ_POLICY)
-    hvac_mode, owner = _select_state(homekit, ecobee, hvac_policy)
+    hvac_mode, owner = _select_state(
+        homekit, ecobee, policies.get("hvac_mode", DEFAULT_READ_POLICY)
+    )
     if owner:
         provenance["hvac_mode"] = owner
-        if owner == "ecobee" and hvac_policy == DEFAULT_READ_POLICY:
-            degradation.add("homekit_read_fallback")
     else:
         degradation.add("hvac_mode_unavailable")
 
@@ -464,8 +463,6 @@ def build_snapshot(
         values[target] = value
         if owner:
             provenance[target] = owner
-            if owner == "ecobee" and policy == DEFAULT_READ_POLICY:
-                degradation.add("homekit_read_fallback")
 
     values["target_temperature_low"], values["target_temperature_high"] = (
         _coherent_target_temperature_range(
@@ -487,6 +484,12 @@ def build_snapshot(
     if temperature_owner:
         provenance["current_temperature"] = temperature_owner
     degradation.update(temperature_degradation)
+    if any(
+        provenance.get(field) == "ecobee"
+        and policies.get(field, DEFAULT_READ_POLICY) == DEFAULT_READ_POLICY
+        for field in READ_POLICY_FIELDS
+    ):
+        degradation.add("homekit_read_fallback")
 
     hvac_modes = (
         _bounded_strings(homekit.attributes.get("hvac_modes")) if homekit.usable else ()
@@ -520,7 +523,7 @@ def build_snapshot(
         ecobee, source_name="ecobee"
     )
 
-    source_health, source_ages = _source_diagnostics(
+    source_health, sources_with_age = _source_diagnostics(
         homekit,
         ecobee,
         (
@@ -624,7 +627,7 @@ def build_snapshot(
         co2=_optional_source_number(co2),
         voc=_optional_source_number(voc),
         source_health=source_health,
-        source_ages=source_ages,
+        sources_with_age=sources_with_age,
         provenance=MappingProxyType(provenance),
         confirmation_values=MappingProxyType(
             _confirmation_values(homekit, ecobee, preset_mode, minimum_fan_runtime)
@@ -704,8 +707,6 @@ def _select_current_temperature(
     value, owner = _select_attribute(
         homekit, ecobee, "current_temperature", "temperature", policy
     )
-    if owner == "ecobee":
-        degradation.add("homekit_read_fallback")
     if value is None:
         degradation.add("current_temperature_unavailable")
     return value, owner, degradation
@@ -883,13 +884,17 @@ def _temperature_bounds(
 ) -> tuple[float | None, float | None, str | None]:
     """Normalize ordered climate bounds in their source's serialized unit."""
 
-    minimum = _usable_source_attribute(
+    if not source.usable:
+        return None, None, None
+    minimum = _normalize_source_attribute(
         source, "min_temp", "temperature", source_name=source_name
     )
-    maximum = _usable_source_attribute(
+    maximum = _normalize_source_attribute(
         source, "max_temp", "temperature", source_name=source_name
     )
-    unit = _usable_source_attribute(source, "unit_of_measurement", "temperature_unit")
+    unit = _normalize_source_attribute(
+        source, "unit_of_measurement", "temperature_unit"
+    )
     if minimum is None or maximum is None or minimum > maximum or unit is None:
         return None, None, None
     return minimum, maximum, unit
@@ -1060,9 +1065,16 @@ def finite_number(value: object, *, allow_text: bool = False) -> float | None:
         return None
     try:
         number = float(value)
-    except OverflowError, TypeError, ValueError:
+    except OverflowError, ValueError:
         return None
     return number if isfinite(number) else None
+
+
+def nonnegative_number(value: object) -> float | None:
+    """Parse a finite, nonnegative sensor reading, including state text."""
+
+    number = finite_number(value, allow_text=True)
+    return number if number is not None and number >= 0 else None
 
 
 def finite_temperature(
@@ -1133,29 +1145,24 @@ def _bounded_strings(value: Any) -> tuple[str, ...]:
 def _optional_source_number(source: RawSource | None) -> float | None:
     if source is None or not source.usable:
         return None
-    value = finite_number(source.state, allow_text=True)
-    return value if value is not None and value >= 0 else None
+    return nonnegative_number(source.state)
 
 
 def _source_diagnostics(
     homekit: RawSource,
     ecobee: RawSource,
     optional_sources: tuple[tuple[str, RawSource | None], ...],
-) -> tuple[Mapping[str, SourceHealth], Mapping[str, int | None]]:
-    source_health = {
-        "homekit": homekit.health,
-        "ecobee": ecobee.health,
-    }
-    source_ages = {
-        "homekit": homekit.age_seconds,
-        "ecobee": ecobee.age_seconds,
-    }
-    for source_name, source in optional_sources:
+) -> tuple[Mapping[str, SourceHealth], frozenset[str]]:
+    source_health: dict[str, SourceHealth] = {}
+    sources_with_age: set[str] = set()
+    for source_name, source in (
+        ("homekit", homekit),
+        ("ecobee", ecobee),
+        *optional_sources,
+    ):
         if source is None:
             continue
         source_health[source_name] = source.health
-        source_ages[source_name] = source.age_seconds
-    return (
-        MappingProxyType(source_health),
-        MappingProxyType(source_ages),
-    )
+        if source.age_seconds is not None:
+            sources_with_age.add(source_name)
+    return MappingProxyType(source_health), frozenset(sources_with_age)

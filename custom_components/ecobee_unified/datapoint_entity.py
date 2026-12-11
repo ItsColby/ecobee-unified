@@ -12,7 +12,6 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.helpers.device import async_entity_id_to_device
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
 
@@ -31,10 +30,7 @@ class _UnifiedDatapointEntity(Entity):
         self._config = config
         self._attr_unique_id = manager.unique_id(config.datapoint_id)
         self._attr_name = config.name
-        source = manager.resolve_entity_id(config.sources[0].entity)
-        self.device_entry = (
-            async_entity_id_to_device(manager.hass, source) if source else None
-        )
+        self.device_entry = manager.primary_device(config)
 
     @property
     def _snapshot(self) -> DatapointSnapshot:

@@ -19,8 +19,10 @@ from homeassistant.core import (
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.typing import Undefined
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
+from typing_extensions import Sentinel
 
 from .const import (
     DOMAIN,
@@ -72,18 +74,16 @@ class SourceReader:
         entity_reference: str,
         stale_seconds: int | None,
         *,
-        require_device: bool = False,
         now: datetime,
         report_times: Mapping[str, datetime] | None,
+        required_device_id: str | Sentinel | None = Undefined,
     ) -> RawSource:
-        """Read a climate source using Core's configured-unit state contract."""
-
         source = self._raw_source(
             entity_reference,
             stale_seconds,
-            require_device=require_device,
             now=now,
             report_times=report_times,
+            required_device_id=required_device_id,
         )
         unit = climate_temperature_unit(self.hass, source.attributes)
         return replace(
@@ -109,7 +109,6 @@ class SourceReader:
             now=now,
             report_times=report_times,
             required_device_id=required_device_id,
-            require_matching_device=True,
         )
         if source.usable and (
             not physical_identity_proven
@@ -141,7 +140,6 @@ class SourceReader:
             now=now,
             report_times=report_times,
             required_device_id=required_device_id,
-            require_matching_device=True,
         )
         if not source.usable:
             return source
@@ -175,24 +173,17 @@ class SourceReader:
         entity_reference: str,
         stale_seconds: int | None,
         *,
-        require_device: bool = False,
         now: datetime | None = None,
         report_times: Mapping[str, datetime] | None = None,
-        required_device_id: str | None = None,
-        require_matching_device: bool = False,
+        required_device_id: str | Sentinel | None = Undefined,
     ) -> RawSource:
         registry_entry = er.async_get(self.hass).async_get(entity_reference)
         if registry_entry is None:
             return RawSource(None, health=SourceHealth.MISSING)
         if registry_entry.disabled:
             return RawSource(None, health=SourceHealth.UNAVAILABLE)
-        if require_matching_device and (
+        if required_device_id is not Undefined and (
             required_device_id is None or registry_entry.device_id != required_device_id
-        ):
-            return RawSource(None, health=SourceHealth.MISSING)
-        if require_device and (
-            registry_entry.device_id is None
-            or dr.async_get(self.hass).async_get(registry_entry.device_id) is None
         ):
             return RawSource(None, health=SourceHealth.MISSING)
         entity_id = registry_entry.entity_id

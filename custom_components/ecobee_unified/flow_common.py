@@ -8,34 +8,11 @@ import probatio
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.selector import (
     BooleanSelector,
-    EntitySelector,
-    EntitySelectorConfig,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
 )
 
-HOMEKIT_CLIMATE_SELECTOR = EntitySelector(
-    EntitySelectorConfig(domain="climate", integration="homekit_controller")
-)
-ECOBEE_CLIMATE_SELECTOR = EntitySelector(
-    EntitySelectorConfig(domain="climate", integration="ecobee")
-)
-HOMEKIT_SENSOR_SELECTOR = EntitySelector(
-    EntitySelectorConfig(domain="sensor", integration="homekit_controller")
-)
-ECOBEE_SENSOR_SELECTOR = EntitySelector(
-    EntitySelectorConfig(domain="sensor", integration="ecobee")
-)
-HOMEKIT_SELECT_SELECTOR = EntitySelector(
-    EntitySelectorConfig(domain="select", integration="homekit_controller")
-)
-HOMEKIT_BUTTON_SELECTOR = EntitySelector(
-    EntitySelectorConfig(domain="button", integration="homekit_controller")
-)
-ECOBEE_NOTIFY_SELECTOR = EntitySelector(
-    EntitySelectorConfig(domain="notify", integration="ecobee")
-)
 BOOLEAN_SELECTOR = BooleanSelector()
 SOURCE_SLOTS = ("primary", "secondary", "tertiary")
 

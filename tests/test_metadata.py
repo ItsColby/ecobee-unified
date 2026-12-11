@@ -20,18 +20,24 @@ def _core_pin(pyproject: Path) -> str:
     group = tomllib.loads(pyproject.read_text(encoding="utf-8"))["dependency-groups"][
         "ha-current"
     ]
-    pins = [
-        match.group(1)
-        for requirement in group
-        if (
-            match := re.fullmatch(
-                r"homeassistant==([0-9]{4}\.(?:[1-9]|1[0-2])\.(?:0|[1-9][0-9]*))",
-                requirement,
-            )
+    pins = []
+    for requirement in group:
+        if not re.match(
+            r"homeassistant(?=[^A-Za-z0-9_.-]|$)", requirement, re.IGNORECASE
+        ):
+            continue
+        match = re.fullmatch(
+            r"homeassistant\s*==\s*([0-9]{4}\.(?:[1-9]|1[0-2])\.(?:0|[1-9][0-9]*))",
+            requirement,
+            re.IGNORECASE,
         )
-    ]
+        if match is None:
+            raise AssertionError(
+                "ha-current must use an unconditional stable exact Home Assistant pin"
+            )
+        pins.append(match.group(1))
     if len(pins) != 1:
-        raise AssertionError("ha-current must contain one exact Home Assistant pin")
+        raise AssertionError("ha-current must contain exactly one Home Assistant pin")
     return pins[0]
 
 

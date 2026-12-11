@@ -19,7 +19,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
-from .models import UNAVAILABLE_STATES, finite_number
+from .models import UNAVAILABLE_STATES, finite_number, nonnegative_number
 
 
 class PhysicalIdentityStatus(StrEnum):
@@ -116,8 +116,7 @@ def sensor_contract_valid(
         return False
     if state is None or state.state in UNAVAILABLE_STATES:
         return True
-    value = finite_number(state.state, allow_text=True)
-    return value is not None and value >= 0
+    return nonnegative_number(state.state) is not None
 
 
 def temperature_source_unit(
@@ -126,7 +125,7 @@ def temperature_source_unit(
     """Validate temperature metadata and present numeric state consistently.
 
     Explicit live class/unit attributes belong to the current value, including
-    invalid null or empty attributes. Registry metadata fills only absent keys.
+    invalid null or empty attributes.
     Missing, unknown, or unavailable state retains a valid metadata contract;
     availability, association, conversion, and physical limits have other owners.
     """
@@ -161,10 +160,9 @@ def homekit_action_contract_valid(
     """Reject action roles contradicted by supported public entity metadata.
 
     Current Mode has a supported option contract. HomeKit marks Clear Hold with
-    the ``clear_hold`` translation key; a registry entry written before that
-    marker existed has none until HomeKit re-registers it, so an uncategorized,
-    classless button without a key is still accepted. Association and current
-    writer availability are separate caller checks.
+    the ``clear_hold`` translation key; older entries lack it, so an
+    uncategorized, classless button without a key is still accepted.
+    Association and current writer availability are separate caller checks.
     """
 
     entry = er.async_get(hass).async_get(entity_reference)
@@ -192,7 +190,7 @@ def homekit_action_contract_valid(
     if entry.translation_key not in {None, "ecobee_mode"}:
         return False
     options = attributes.get("options", (entry.capabilities or {}).get("options"))
-    if not isinstance(options, list | tuple) or not 1 <= len(options) <= 3:
+    if not isinstance(options, list | tuple) or not options:
         return False
     if not all(isinstance(option, str) for option in options):
         return False

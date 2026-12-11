@@ -13,6 +13,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import ATTR_DEVICE_CLASS, ATTR_UNIT_OF_MEASUREMENT
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import MockConfigEntry
@@ -26,6 +27,7 @@ from custom_components.ecobee_unified.const import (
 from custom_components.ecobee_unified.issue_ids import silent_temperature_issue_id
 from custom_components.ecobee_unified.manager import MappingManager
 from custom_components.ecobee_unified.models import (
+    MappingConfig,
     SourceHealth,
     degradation_problem_reasons,
 )
@@ -78,19 +80,22 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
                         "homekit_temperature_silent",
                         manager.snapshot(mapping_id).degradation,
                     )
-                clock.return_value = first_change + timedelta(seconds=59)
+                clock.return_value = first_change + timedelta(
+                    seconds=59, microseconds=999_999
+                )
                 boundary(clock.return_value)
                 self.assertNotIn(
                     "homekit_temperature_silent",
                     manager.snapshot(mapping_id).degradation,
                 )
-                self.assertEqual(1, timers.call_args.args[1])
+                self.assertEqual(0.000001, timers.call_args.args[1])
                 clock.return_value = first_change + timedelta(seconds=60)
                 timers.call_args.args[2](clock.return_value)
                 self.assertIn(
                     "homekit_temperature_silent",
                     manager.snapshot(mapping_id).degradation,
                 )
+                self.assertGreaterEqual(timers.call_args.args[1], 1)
                 self.assertIsNotNone(self._issue())
                 unsubscribe = manager._unsub_stale_refreshes[mapping_id]
                 await manager.async_stop()
@@ -98,6 +103,41 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
                 boundary(clock.return_value)
                 self.assertFalse(manager._unsub_stale_refreshes)
                 self.assertIsNone(self._issue())
+        finally:
+            await manager.async_stop()
+
+    async def test_silence_deadline_requires_the_current_source_association(
+        self,
+    ) -> None:
+        manager = await self._start("temperature_deadline")
+        mapping_id = self.silence_mapping.mapping_id
+        first_change = dt_util.utcnow()
+        self.base = first_change.timestamp()
+        try:
+            with (
+                patch(
+                    "custom_components.ecobee_unified.manager.dt_util.utcnow",
+                    return_value=first_change + timedelta(seconds=20),
+                ),
+                patch(
+                    "custom_components.ecobee_unified.manager.async_call_later",
+                    side_effect=lambda *args: Mock(),
+                ) as timers,
+            ):
+                self.hass.states.async_remove(self.ecobee.entity_id)
+                self.hass.states.async_remove(self.ecobee_aqi.entity_id)
+                await self._climate(manager, 21.0, 0)
+                await self._climate(manager, 22.0, 1 / 6)
+                self.assertEqual(40, timers.call_args.args[1])
+                cancel = manager._unsub_stale_refreshes[mapping_id]
+
+                er.async_get(self.hass).async_update_entity(
+                    self.homekit_temperature.entity_id, device_id=None
+                )
+                await self.hass.async_block_till_done()
+
+                cancel.assert_called_once()
+                self.assertNotIn(mapping_id, manager._unsub_stale_refreshes)
         finally:
             await manager.async_stop()
 
@@ -604,6 +644,75 @@ class TemperatureSilenceRuntimeTests(CoreRuntimeTestCase):
                 self.assertEqual("source_busy", result["reason"])
         finally:
             await manager.async_stop()
+
+    async def test_repair_dispatch_rejects_changed_owner_or_answered_silence(
+        self,
+    ) -> None:
+        for change in ("owner", "precise_value"):
+            with self.subTest(change=change):
+                mapping_id = f"repair_{change}"
+                manager, _, flow, source_id = await self._start_fix_flow(mapping_id)
+                entered, release = asyncio.Event(), asyncio.Event()
+                dispatch = manager._async_reload_temperature_source
+
+                async def hold_dispatch(
+                    mapping: MappingConfig,
+                    source_entry_id: str,
+                    *,
+                    entered=entered,
+                    release=release,
+                    dispatch=dispatch,
+                ) -> str:
+                    entered.set()
+                    await release.wait()
+                    return await dispatch(mapping, source_entry_id)
+
+                caller = None
+                try:
+                    with (
+                        patch.object(
+                            manager,
+                            "_async_reload_temperature_source",
+                            new=hold_dispatch,
+                        ),
+                        # Hold the paired projection so dispatch must read the answer.
+                        patch.object(manager, "_schedule_homekit_settle"),
+                        patch.object(
+                            self.hass.config_entries, "async_reload"
+                        ) as reload,
+                    ):
+                        caller = asyncio.create_task(flow.async_step_confirm({}))
+                        await self._wait_for_fixture_event(caller, entered)
+                        if change == "owner":
+                            er.async_get(self.hass).async_update_entity(
+                                self.homekit_temperature.entity_id, config_entry_id=None
+                            )
+                        else:
+                            self.hass.states.async_set(
+                                self.homekit_temperature.entity_id,
+                                "22.02",
+                                PRECISE_ATTRIBUTES,
+                            )
+                            self.assertIs(
+                                SourceHealth.STALE,
+                                manager.snapshot(mapping_id).source_health[
+                                    "homekit_temperature"
+                                ],
+                            )
+                        release.set()
+
+                        result = await caller
+                        self.assertEqual("source_entry_missing", result["reason"])
+                        reload.assert_not_awaited()
+                finally:
+                    release.set()
+                    await manager.async_stop()
+                    await self._settle_fixture_tasks(caller)
+                    if change == "owner":
+                        er.async_get(self.hass).async_update_entity(
+                            self.homekit_temperature.entity_id,
+                            config_entry_id=source_id,
+                        )
 
     async def test_repair_reload_is_owned_shielded_and_revalidated(self) -> None:
         manager, entry, flow, source_id = await self._start_fix_flow("repair_running")

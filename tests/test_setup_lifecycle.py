@@ -10,12 +10,11 @@ from unittest.mock import Mock, patch
 from homeassistant import setup as ha_setup
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE, EntityStateAttribute
-from homeassistant.core import ServiceCall
+from homeassistant.core import ServiceCall, async_noop
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import EntityPlatform
-from homeassistant.helpers.event import async_call_later
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -461,18 +460,18 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
             self.assertNotIn(entry.entry_id, component._platforms)
         for platform in platforms.values():
             self.assertFalse(platform.entities)
-        registry = er.async_get(self.hass)
-        for entity_id, entity in entities.items():
-            row = registry.async_get(entity_id)
-            self.assertIsNotNone(row, entity_id)
-            self.assertIsNotNone(entity.registry_entry, entity_id)
-            self.assertEqual(entity.registry_entry.id, row.id, entity_id)
-            self.assertEqual(entry.entry_id, row.config_entry_id, entity_id)
-        entity_ids = set(entities) | {
-            row.entity_id
-            for row in er.async_entries_for_config_entry(registry, entry.entry_id)
+        rows = {
+            row.entity_id: row
+            for row in er.async_entries_for_config_entry(
+                er.async_get(self.hass), entry.entry_id
+            )
         }
-        for entity_id in entity_ids:
+        for entity_id, entity in entities.items():
+            self.assertIn(entity_id, rows, entity_id)
+            self.assertIsNotNone(entity.registry_entry, entity_id)
+            self.assertEqual(entity.registry_entry.id, rows[entity_id].id, entity_id)
+        for entity_id, row in rows.items():
+            self.assertEqual(entry.entry_id, row.config_entry_id, entity_id)
             for component in components:
                 self.assertIsNone(component.get_entity(entity_id), entity_id)
             if (state := self.hass.states.get(entity_id)) is not None:
@@ -481,10 +480,7 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
                 self.assertIs(
                     state.attributes[EntityStateAttribute.RESTORED], True, entity_id
                 )
-                row = registry.async_get(entity_id)
-                self.assertIsNotNone(row, entity_id)
                 self.assertFalse(row.disabled, entity_id)
-                self.assertEqual(entry.entry_id, row.config_entry_id, entity_id)
 
     async def test_rollback_error_preserves_setup_error_and_stops_manager(self) -> None:
         """Failed platform rollback cannot hide the setup result or retain the manager."""
@@ -554,9 +550,10 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
             patch.object(
                 self.hass.config_entries, "async_forward_entry_setups", forward
             ),
+            # Keep deadlines pending so rollback owns their cancellation.
             patch(
                 "custom_components.ecobee_unified.manager.async_call_later",
-                side_effect=lambda *args: Mock(wraps=async_call_later(*args)),
+                side_effect=lambda *_: Mock(return_value=None),
             ),
         ):
             setup = asyncio.create_task(
@@ -575,26 +572,19 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
                     {"target_temperature": 22.0},
                     None,
                 )
+                source = self.hass.states.get(self.homekit_temperature.entity_id)
+                self.assertIsNotNone(source)
                 if deadline == "settle":
-                    source = self.hass.states.get(self.homekit_temperature.entity_id)
-                    self.assertIsNotNone(source)
                     self.hass.states.async_set(
                         source.entity_id, "21.2", source.attributes
                     )
                     await self.hass.async_block_till_done()
-                    self.assertTrue(manager._homekit_settle_report_times)
-                    self.assertTrue(manager._unsub_homekit_settles)
+                    settle = manager._pending_homekit_settles[mapping.mapping_id]
+                    self.assertIn(source.entity_id, settle.payload)
                 else:
-                    # Arm a fresh mismatch immediately before cancellation: startup
-                    # and command awaits may consume the prior 0.25-second deadline.
-                    source = self.hass.states.get(self.homekit_temperature.entity_id)
-                    self.assertIsNotNone(source)
-                    self.hass.states.async_set(
-                        source.entity_id, "20.1", source.attributes
+                    self.assertIn(
+                        mapping.mapping_id, manager._pending_temperature_mismatches
                     )
-                    manager.refresh_mapping(mapping.mapping_id)
-                    self.assertTrue(manager._temperature_mismatch_candidates)
-                    self.assertTrue(manager._unsub_temperature_mismatches)
                 self.assertTrue(manager._temperature_recovery)
                 for name in (
                     "_unsub_state",
@@ -604,6 +594,7 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
                 ):
                     unsubscribe = getattr(manager, name)
                     self.assertIsNotNone(unsubscribe, name)
+                    self.assertIsNot(async_noop, unsubscribe, name)
                     setattr(manager, name, Mock(wraps=unsubscribe))
                 subscriptions = [
                     manager._unsub_state,
@@ -618,10 +609,15 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
                     for handles in (
                         manager._unsub_timeouts,
                         manager._unsub_stale_refreshes,
-                        manager._unsub_homekit_settles,
-                        manager._unsub_temperature_mismatches,
                     )
                     for unsubscribe in handles.values()
+                ] + [
+                    pending.cancel
+                    for entries in (
+                        manager._pending_homekit_settles,
+                        manager._pending_temperature_mismatches,
+                    )
+                    for pending in entries.values()
                 ]
                 setup.cancel()
                 with self.assertRaises(asyncio.CancelledError):

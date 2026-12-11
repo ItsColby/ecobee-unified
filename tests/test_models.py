@@ -521,7 +521,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(("sensor_a",), snapshot.active_sensors)
         self.assertEqual({}, snapshot.confirmation_values)
 
-    def test_negative_cloud_metrics_and_fractional_fan_runtime_are_rejected(
+    def test_fractional_fan_runtime_is_rejected(
         self,
     ) -> None:
         snapshot = build_snapshot(
@@ -533,14 +533,8 @@ class SnapshotTests(unittest.TestCase):
                     "fan_min_on_time": 15.5,
                 },
             ),
-            air_quality_index=RawSource("-1", health=SourceHealth.HEALTHY),
-            co2=RawSource("-2", health=SourceHealth.HEALTHY),
-            voc=RawSource("-3", health=SourceHealth.HEALTHY),
         )
         self.assertIsNone(snapshot.minimum_fan_runtime)
-        self.assertIsNone(snapshot.air_quality_index)
-        self.assertIsNone(snapshot.co2)
-        self.assertIsNone(snapshot.voc)
 
     def test_malformed_supported_features_degrade_to_no_controls(self) -> None:
         for value in (float("inf"), float("nan"), -1, 1.5):
@@ -590,7 +584,7 @@ class SnapshotTests(unittest.TestCase):
             snapshot.source_health["co2"],
         )
         self.assertNotIn("voc", snapshot.source_health)
-        self.assertNotIn("voc", snapshot.source_ages)
+        self.assertNotIn("voc", snapshot.sources_with_age)
         self.assertEqual(CommandStatus.PENDING, snapshot.command.status)
 
     def test_optional_health_distinguishes_unconfigured_from_missing(self) -> None:
@@ -602,9 +596,9 @@ class SnapshotTests(unittest.TestCase):
         )
 
         self.assertNotIn("homekit_preset", snapshot.source_health)
-        self.assertNotIn("homekit_preset", snapshot.source_ages)
+        self.assertNotIn("homekit_preset", snapshot.sources_with_age)
         self.assertEqual(SourceHealth.MISSING, snapshot.source_health["co2"])
-        self.assertIsNone(snapshot.source_ages["co2"])
+        self.assertNotIn("co2", snapshot.sources_with_age)
 
     def test_optional_health_preserves_unknown_state(self) -> None:
         snapshot = build_snapshot(

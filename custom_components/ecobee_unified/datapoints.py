@@ -30,7 +30,12 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import DOMAIN
-from .models import ABSOLUTE_ZERO, UNAVAILABLE_STATES, finite_number
+from .models import (
+    ABSOLUTE_ZERO,
+    UNAVAILABLE_STATES,
+    finite_number,
+    nonnegative_number,
+)
 from .source_contracts import climate_temperature_unit, homekit_action_contract_valid
 
 type DatapointKind = Literal[
@@ -56,6 +61,15 @@ _PLATFORMS = frozenset(
 _DURATION_SECONDS = {"s": 1, "min": 60, "h": 3600, "d": 86400}
 _TEXT_LIMIT = 255
 _ECOBEE_MANUFACTURERS = frozenset({"ecobee", "ecobee inc", "ecobee inc."})
+_CLIMATE_ATTRIBUTES: dict[str, tuple[DatapointKind, str | None]] = {
+    "current_temperature": ("temperature", None),
+    "current_humidity": ("humidity", "%"),
+    "humidity": ("humidity", "%"),
+    "fan_min_on_time": ("duration", "min"),
+    "climate_mode": ("profile", None),
+    "equipment_running": ("text", None),
+    "hvac_action": ("text", None),
+}
 
 
 def _text(value: Any, reason: str) -> str:
@@ -69,8 +83,8 @@ def _optional_text(value: Any, reason: str) -> str | None:
 
 
 def _nonnegative(value: Any, reason: str) -> float:
-    number = _finite_number(value, reason)
-    if number < 0:
+    number = nonnegative_number(value)
+    if number is None:
         raise ValueError(reason)
     return number
 
@@ -192,7 +206,7 @@ def _validate_accepted_range(config: DatapointConfig) -> None:
     ):
         raise ValueError("accepted_range_not_supported")
     assert config.unit is not None
-    # Compare in the declared unit so conversion roundoff cannot reject -459.67°F.
+    # See _numeric_value for why the comparison uses the declared unit.
     absolute_zero = ABSOLUTE_ZERO[config.unit]
     for field in ("minimum_value", "maximum_value"):
         raw = getattr(config, field)
@@ -537,11 +551,22 @@ def _source_metadata(
         if config.kind == "profile"
         else None
     )
-    if binding.attribute is not None:
-        return (
-            _attribute_metadata(hass, config, binding, entry, attributes),
-            representation,
-        )
+    unit = (
+        _attribute_metadata(hass, config, binding, entry, attributes)
+        if binding.attribute is not None
+        else _state_unit(hass, config, binding, entry, attributes)
+    )
+    _validate_unit(config, unit)
+    return unit, representation
+
+
+def _state_unit(
+    hass: HomeAssistant,
+    config: DatapointConfig,
+    binding: SourceBinding,
+    entry: er.RegistryEntry,
+    attributes: Mapping[str, Any],
+) -> str | None:
     if config.kind == "configured_membership":
         raise ValueError("membership_attribute_required")
     domains = {"binary_sensor"} if config.kind in BINARY_KINDS else {"sensor"}
@@ -578,7 +603,7 @@ def _source_metadata(
     ):
         raise ValueError("temperature_semantic_mismatch")
     unit = attributes.get(ATTR_UNIT_OF_MEASUREMENT, entry.unit_of_measurement)
-    return _assert_unit(binding, unit), representation
+    return _assert_unit(binding, unit)
 
 
 def _profile_representation(
@@ -610,21 +635,14 @@ def _profile_representation(
     raise ValueError("invalid_profile_source")
 
 
-def _known_climate_attributes(
-    entry: er.RegistryEntry,
-) -> dict[str, tuple[str, str | None]]:
-    if entry.domain != "climate":
-        return {}
-    return {
-        "current_temperature": ("temperature", None),
-        "current_humidity": ("humidity", "%"),
-        "humidity": ("humidity", "%"),
-        "fan_min_on_time": ("duration", "min"),
-        "climate_mode": ("profile", None),
-        "preset_mode": ("text" if entry.platform == "ecobee" else "profile", None),
-        "equipment_running": ("text", None),
-        "hvac_action": ("text", None),
-    }
+def _known_climate_attribute(
+    entry: er.RegistryEntry, attribute: str | None
+) -> tuple[DatapointKind, str | None] | None:
+    if entry.domain != "climate" or attribute is None:
+        return None
+    if attribute == "preset_mode":
+        return ("text" if entry.platform == "ecobee" else "profile", None)
+    return _CLIMATE_ATTRIBUTES.get(attribute)
 
 
 def _attribute_metadata(
@@ -637,9 +655,8 @@ def _attribute_metadata(
     if config.kind == "configured_membership":
         _membership_metadata(entry, binding)
         return None
-    known = _known_climate_attributes(entry)
-    if binding.attribute in known:
-        kind, unit = known[binding.attribute]
+    if known := _known_climate_attribute(entry, binding.attribute):
+        kind, unit = known
         if config.kind != kind:
             raise ValueError("source_attribute_semantic_mismatch")
         if kind == "temperature":
@@ -784,7 +801,6 @@ def validate_datapoint(hass: HomeAssistant, config: DatapointConfig) -> None:
         ):
             raise ValueError("source_timestamp_missing")
         unit, _ = _source_metadata(hass, config, binding, entry, state)
-        _validate_unit(config, unit)
         if state is not None and state.state not in UNAVAILABLE_STATES:
             raw = (
                 state.attributes[binding.attribute]
@@ -831,12 +847,10 @@ def _numeric_value(config: DatapointConfig, number: float, unit: str | None) -> 
         assert unit is not None and config.unit is not None
         if number < 0:
             raise ValueError("invalid_duration")
-        if (
-            config.semantic == "minimum_fan_runtime_per_hour"
-            and number * _DURATION_SECONDS[unit] > 3600
-        ):
+        seconds = number * _DURATION_SECONDS[unit]
+        if config.semantic == "minimum_fan_runtime_per_hour" and seconds > 3600:
             raise ValueError("invalid_fan_runtime")
-        number = number * _DURATION_SECONDS[unit] / _DURATION_SECONDS[config.unit]
+        number = seconds / _DURATION_SECONDS[config.unit]
     if not isfinite(number):
         raise ValueError("invalid_number")
     return number
@@ -862,12 +876,16 @@ def _finite_number(
 
 def _timestamp(raw: Any, now: datetime) -> datetime:
     try:
-        result = dt_util.parse_datetime(raw) if isinstance(raw, str) else raw
-        if not isinstance(result, datetime) or result.tzinfo is None:
-            raise ValueError("invalid_timestamp")
-        result = dt_util.as_utc(result)
+        parsed = dt_util.parse_datetime(raw) if isinstance(raw, str) else raw
+        result = (
+            dt_util.as_utc(parsed)
+            if isinstance(parsed, datetime) and parsed.tzinfo is not None
+            else None
+        )
     except (ValueError, OverflowError) as err:
         raise ValueError("invalid_timestamp") from err
+    if result is None:
+        raise ValueError("invalid_timestamp")
     if (result - now).total_seconds() > 60:
         raise ValueError("future_timestamp")
     return result
@@ -904,10 +922,14 @@ class DatapointManager:
         """Return the stable entry-scoped entity identity."""
         return f"{self.entry_id}_datapoint_{datapoint_id}"
 
-    def resolve_entity_id(self, reference: str) -> str | None:
-        """Resolve only the saved registry identity."""
-        entry = _registry_entry(self.hass, reference)
-        return entry.entity_id if entry else None
+    def primary_device(self, config: DatapointConfig) -> dr.AnyDeviceEntry | None:
+        """Find the device linked to the saved primary-source registry UUID."""
+        source = _registry_entry(self.hass, config.sources[0].entity)
+        return (
+            dr.async_get(self.hass).async_get(source.device_id)
+            if source is not None and source.device_id
+            else None
+        )
 
     def snapshot(self, datapoint_id: str) -> DatapointSnapshot:
         """Return immutable cached normalized state."""
@@ -959,12 +981,9 @@ class DatapointManager:
         self._devices = {
             entry.device_id for entry in entries.values() if entry.device_id
         }
-        if self._entities:
-            self._state_unsub.append(
-                async_track_state_change_event(
-                    self.hass, self._entities, self._state_event
-                )
-            )
+        self._state_unsub.append(
+            async_track_state_change_event(self.hass, self._entities, self._state_event)
+        )
         freshness_entities = {
             entry.entity_id
             for config in self.configs
@@ -972,12 +991,11 @@ class DatapointManager:
             if _source_max_age(config, binding)
             if (entry := entries.get(binding.entity)) is not None
         }
-        if freshness_entities:
-            self._state_unsub.append(
-                async_track_state_report_event(
-                    self.hass, freshness_entities, self._report_event
-                )
+        self._state_unsub.append(
+            async_track_state_report_event(
+                self.hass, freshness_entities, self._report_event
             )
+        )
 
     @callback
     def _state_event(self, event: Event[EventStateChangedData]) -> None:
@@ -1024,10 +1042,8 @@ class DatapointManager:
             config = configs.get(entity.unique_id)
             if config is None or entity.platform != DOMAIN:
                 continue
-            source = _registry_entry(self.hass, config.sources[0].entity)
-            device_id = source.device_id if source else None
-            if device_id and dr.async_get(self.hass).async_get(device_id) is None:
-                device_id = None
+            device = self.primary_device(config)
+            device_id = device.id if device is not None else None
             if entity.device_id != device_id:
                 registry.async_update_entity(entity.entity_id, device_id=device_id)
 
@@ -1125,7 +1141,6 @@ class DatapointManager:
         unit, representation = _source_metadata(
             self.hass, config, binding, entry, state
         )
-        _validate_unit(config, unit)
         raw = state.state
         if binding.attribute is not None:
             if binding.attribute not in state.attributes:

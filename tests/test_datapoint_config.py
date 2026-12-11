@@ -163,6 +163,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
         self.assertEqual(values["name"], saved["name"])
         self.assertEqual(35, saved["maximum_value"])
         self.assertFalse(saved["fallback"])
+        self.assertEqual("homeassistant", result.get("translation_domain"))
 
     async def test_reconfigure_stale_data_or_options_aborts_without_write_or_reload(
         self,
@@ -175,10 +176,23 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
                 if stage == "review":
                     result = await self._next(result, "reconfigure_finish")
                     self.assertIs(FlowResultType.FORM, result["type"])
-                changed = deepcopy(dict(getattr(entry, owner))) | {
-                    "external_change": stage
-                }
-                self.hass.config_entries.async_update_entry(entry, **{owner: changed})
+                if owner == "data" and stage == "review":
+                    winner = await self._next(await self._open(entry), "datapoint_add")
+                    winner = await self._submit(winner, self._values(name="Winner"))
+                    await self._save(winner)
+                    self.assertEqual(
+                        ["Winner"],
+                        [row["name"] for row in entry.data["datapoints"]],
+                    )
+                else:
+                    changed = deepcopy(dict(getattr(entry, owner))) | {
+                        "external_change": stage
+                    }
+                    self.hass.config_entries.async_update_entry(
+                        entry, **{owner: changed}
+                    )
+                accepted_data = deepcopy(dict(entry.data))
+                accepted_options = deepcopy(dict(entry.options))
                 with (
                     patch.object(
                         self.hass.config_entries, "async_schedule_reload"
@@ -193,8 +207,8 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
                     self.assertEqual("configuration_changed", result["reason"])
                     schedule_reload.assert_not_called()
                     reload.assert_not_called()
-                self.assertEqual(changed, getattr(entry, owner))
-                self.assertEqual([], entry.data["datapoints"])
+                self.assertEqual(accepted_data, entry.data)
+                self.assertEqual(accepted_options, entry.options)
 
     async def test_no_changes_finishes_without_review_write_or_reload(self) -> None:
         entry = self._entry()
@@ -206,6 +220,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
             self.assertEqual("reconfigure_successful", result["reason"])
             reload.assert_not_called()
         self.assertEqual(original, entry.data)
+        self.assertEqual("homeassistant", result.get("translation_domain"))
 
     def _physical_temperature_values(self, **changes: Any) -> dict[str, Any]:
         """Create an identity-proven pair of physical temperature observations."""
@@ -1067,24 +1082,6 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
         result = await self._edit_row(entry, row["datapoint_id"])
         self.assertEqual("datapoint_not_supported", result["reason"])
         self.assertEqual([row], entry.data["datapoints"])
-
-    async def test_second_reconfigure_flow_cannot_overwrite_first_saved_flow(
-        self,
-    ) -> None:
-        entry = self._entry()
-        first = await self._next(await self._open(entry), "datapoint_add")
-        second = await self._next(await self._open(entry), "datapoint_add")
-        first = await self._submit(first, self._values(name="Winner"))
-        second = await self._submit(second, self._values(name="Stale edit"))
-        second = await self._next(second, "reconfigure_finish")
-        self.assertEqual(FlowResultType.FORM, second["type"])
-        await self._save(first)
-        accepted = deepcopy(dict(entry.data))
-        with patch.object(self.hass.config_entries, "async_reload") as reload:
-            second = await self._submit(second, {})
-            self.assertEqual("configuration_changed", second["reason"])
-            self.assertEqual(accepted, entry.data)
-            reload.assert_not_called()
 
     async def test_read_policy_uses_same_form_for_both_mappings_and_saves_together(
         self,

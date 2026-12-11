@@ -5,7 +5,7 @@ from __future__ import annotations
 from asyncio import Event as AsyncEvent
 from asyncio import Lock, Task, gather, shield
 from collections.abc import Callable, Mapping
-from dataclasses import fields, replace
+from dataclasses import dataclass, fields, replace
 from datetime import datetime
 from functools import partial
 from typing import Any
@@ -76,6 +76,12 @@ from .temperature_quality import (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class _PendingDeadline[Payload]:
+    cancel: Callable[[], None]
+    payload: Payload
+
+
 class MappingManager(CommandRunner):
     """Own all state interpretation for one Ecobee Unified config entry."""
 
@@ -102,11 +108,13 @@ class MappingManager(CommandRunner):
         self._unsub_device_registry: Callable[[], None] | None = None
         self._unsub_timeouts: dict[str, Callable[[], None]] = {}
         self._unsub_stale_refreshes: dict[str, Callable[[], None]] = {}
-        self._unsub_homekit_settles: dict[str, Callable[[], None]] = {}
-        self._homekit_settle_report_times: dict[str, dict[str, datetime]] = {}
+        self._pending_homekit_settles: dict[
+            str, _PendingDeadline[dict[str, datetime]]
+        ] = {}
         self._temperature_recovery: dict[str, TemperatureRecovery] = {}
-        self._temperature_mismatch_candidates: dict[str, TemperatureObservation] = {}
-        self._unsub_temperature_mismatches: dict[str, Callable[[], None]] = {}
+        self._pending_temperature_mismatches: dict[
+            str, _PendingDeadline[TemperatureObservation]
+        ] = {}
         self._temperature_silence: dict[str, TemperatureSilence] = {}
         self._silent_source_reloads: dict[str, datetime] = {}
         self._temperature_reload_tasks: dict[str, Task[str]] = {}
@@ -159,14 +167,17 @@ class MappingManager(CommandRunner):
         for callbacks in (
             self._unsub_timeouts,
             self._unsub_stale_refreshes,
-            self._unsub_homekit_settles,
-            self._unsub_temperature_mismatches,
         ):
             for unsubscribe in callbacks.values():
                 unsubscribe()
             callbacks.clear()
-        self._homekit_settle_report_times.clear()
-        self._temperature_mismatch_candidates.clear()
+        for deadlines in (
+            self._pending_homekit_settles,
+            self._pending_temperature_mismatches,
+        ):
+            for pending in deadlines.values():
+                pending.cancel()
+            deadlines.clear()
         self._temperature_recovery.clear()
         self._temperature_silence.clear()
         self._watched_entity_ids.clear()
@@ -200,13 +211,13 @@ class MappingManager(CommandRunner):
         )
         now = dt_util.utcnow()
         ages: dict[str, int | None] = {}
-        for source_name, cached_age in snapshot.source_ages.items():
+        for source_name in snapshot.source_health:
             reference = references[source_name]
             entity_id = self.resolve_entity_id(reference) if reference else None
             state = self.hass.states.get(entity_id) if entity_id else None
             ages[source_name] = (
                 _state_age_seconds(state.last_reported, now)
-                if cached_age is not None and state is not None
+                if source_name in snapshot.sources_with_age and state is not None
                 else None
             )
         return ages
@@ -255,9 +266,9 @@ class MappingManager(CommandRunner):
         homekit = self._climate_raw_source(
             mapping.homekit_entity,
             None,
-            require_device=True,
             now=now,
             report_times=report_times,
+            required_device_id=homekit_device_id,
         )
         ecobee_observed = self._climate_raw_source(
             mapping.ecobee_entity,
@@ -279,7 +290,6 @@ class MappingManager(CommandRunner):
                 now=now,
                 report_times=report_times,
                 required_device_id=homekit_device_id,
-                require_matching_device=True,
             )
             if homekit_preset.health in {SourceHealth.HEALTHY, SourceHealth.UNKNOWN}:
                 homekit_preset_writable = homekit_action_contract_valid(
@@ -294,7 +304,8 @@ class MappingManager(CommandRunner):
             report_times=report_times,
             required_device_id=homekit_device_id,
         )
-        temperature_silent = self._temperature_silent(mapping, homekit_temperature, now)
+        silence_at = self._temperature_silence_at(mapping, homekit_temperature)
+        temperature_silent = silence_at is not None and now >= silence_at
         if temperature_silent:
             assert homekit_temperature is not None
             homekit_temperature = replace(
@@ -361,12 +372,11 @@ class MappingManager(CommandRunner):
             self._subscribe_state_reports()
             snapshot = replace(snapshot, command=self._tracker.summary(mapping_id))
         self._snapshots[mapping_id] = snapshot
-        silence = self._temperature_silence.get(mapping_id)
         self._schedule_stale_refresh(
             mapping_id,
             (ecobee, *cloud_sensors),
             ecobee_stale_seconds,
-            silence.deadline(now) if silence else None,
+            None if temperature_silent else silence_at,
             now,
         )
         self._refresh_mapping_issue(mapping)
@@ -444,16 +454,16 @@ class MappingManager(CommandRunner):
         """Coalesce sequential climate/temperature reports for one mapping."""
 
         self._cancel_temperature_mismatch(mapping_id)
+        merged_report_times = self._cancel_homekit_settle(mapping_id)
         if report_times is not None:
-            self._homekit_settle_report_times.setdefault(mapping_id, {}).update(
-                report_times
-            )
-        if unsubscribe := self._unsub_homekit_settles.pop(mapping_id, None):
-            unsubscribe()
-        self._unsub_homekit_settles[mapping_id] = async_call_later(
+            merged_report_times.update(report_times)
+        cancel = async_call_later(
             self.hass,
             HOMEKIT_PAIR_SETTLE_SECONDS,
             partial(self._handle_homekit_settle, mapping_id),
+        )
+        self._pending_homekit_settles[mapping_id] = _PendingDeadline(
+            cancel, merged_report_times
         )
 
     @callback
@@ -462,18 +472,20 @@ class MappingManager(CommandRunner):
     ) -> None:
         """Publish the final paired HomeKit state after its short settle window."""
 
-        self._unsub_homekit_settles.pop(mapping_id, None)
-        report_times = self._homekit_settle_report_times.pop(mapping_id, None)
+        pending = self._pending_homekit_settles.pop(mapping_id, None)
         self.refresh_mapping(
-            mapping_id, report_times=report_times, homekit_pair_settled=True
+            mapping_id,
+            report_times=pending.payload if pending else None,
+            homekit_pair_settled=True,
         )
 
     def _cancel_homekit_settle(self, mapping_id: str) -> dict[str, datetime]:
         """Cancel one pending settle and return its diagnostic report times."""
 
-        if unsubscribe := self._unsub_homekit_settles.pop(mapping_id, None):
-            unsubscribe()
-        return self._homekit_settle_report_times.pop(mapping_id, {})
+        if pending := self._pending_homekit_settles.pop(mapping_id, None):
+            pending.cancel()
+            return pending.payload
+        return {}
 
     def _temperature_source_identity(
         self, mapping: MappingConfig
@@ -547,14 +559,16 @@ class MappingManager(CommandRunner):
         if agrees is not False or observation is None or confirmed or already_rejected:
             self._cancel_temperature_mismatch(mapping_id)
         else:
-            candidate = self._temperature_mismatch_candidates.get(mapping_id)
-            if candidate is None or not observation.matches(candidate):
+            deadline = self._pending_temperature_mismatches.get(mapping_id)
+            if deadline is None or not observation.matches(deadline.payload):
                 self._cancel_temperature_mismatch(mapping_id)
-                self._temperature_mismatch_candidates[mapping_id] = observation
-                self._unsub_temperature_mismatches[mapping_id] = async_call_later(
+                cancel = async_call_later(
                     self.hass,
                     HOMEKIT_PAIR_SETTLE_SECONDS,
                     partial(self._handle_temperature_mismatch, mapping_id, observation),
+                )
+                self._pending_temperature_mismatches[mapping_id] = _PendingDeadline(
+                    cancel, observation
                 )
         return pending
 
@@ -567,18 +581,17 @@ class MappingManager(CommandRunner):
     ) -> None:
         """Confirm only the still-current candidate after its bounded interval."""
 
-        if self._temperature_mismatch_candidates.get(mapping_id) != observation:
+        deadline = self._pending_temperature_mismatches.get(mapping_id)
+        if deadline is None or deadline.payload != observation:
             return
-        self._unsub_temperature_mismatches.pop(mapping_id, None)
-        self._temperature_mismatch_candidates.pop(mapping_id, None)
+        del self._pending_temperature_mismatches[mapping_id]
         self.refresh_mapping(mapping_id, temperature_confirmation=observation)
 
     def _cancel_temperature_mismatch(self, mapping_id: str) -> None:
         """Cancel confirmation without forgetting previously rejected evidence."""
 
-        if unsubscribe := self._unsub_temperature_mismatches.pop(mapping_id, None):
-            unsubscribe()
-        self._temperature_mismatch_candidates.pop(mapping_id, None)
+        if deadline := self._pending_temperature_mismatches.pop(mapping_id, None):
+            deadline.cancel()
 
     def _record_climate_temperature_change(
         self,
@@ -605,31 +618,32 @@ class MappingManager(CommandRunner):
         # Prune answered evidence before bounding the retained climate changes,
         # using the same validity contract as snapshot construction.
         now = dt_util.utcnow()
+        homekit_device_id = self._source_device_id(mapping.homekit_entity)
         homekit = self._climate_raw_source(
             mapping.homekit_entity,
             None,
-            require_device=True,
             now=now,
             report_times=None,
+            required_device_id=homekit_device_id,
         )
         precise = self._temperature_raw_source(
             mapping.homekit_temperature_entity,
             homekit,
             now=now,
             report_times=None,
-            required_device_id=self._source_device_id(mapping.homekit_entity),
+            required_device_id=homekit_device_id,
         )
-        self._temperature_silent(mapping, precise, now)
+        self._temperature_silence_at(mapping, precise)
         self._temperature_silence.setdefault(
             mapping.mapping_id, TemperatureSilence()
         ).climate_changed(
             self._temperature_source_identity(mapping), new_state.last_updated
         )
 
-    def _temperature_silent(
-        self, mapping: MappingConfig, precise: RawSource | None, now: datetime
-    ) -> bool:
-        """Return whether a precise sensor's value stopped following the climate."""
+    def _temperature_silence_at(
+        self, mapping: MappingConfig, precise: RawSource | None
+    ) -> datetime | None:
+        """Return the eligibility boundary for the current usable precise sensor."""
 
         silence = self._temperature_silence.get(mapping.mapping_id)
         if (
@@ -638,14 +652,13 @@ class MappingManager(CommandRunner):
             or not precise.usable
             or mapping.homekit_temperature_entity is None
         ):
-            return False
+            return None
         entity_id = self.resolve_entity_id(mapping.homekit_temperature_entity)
         state = self.hass.states.get(entity_id) if entity_id else None
-        return silence.silent(
+        return silence.eligibility_at(
             self._temperature_source_identity(mapping),
             # A re-report of an unchanged value is not an answer.
             state.last_changed if state is not None else None,
-            now,
         )
 
     def _temperature_source_entry_id(self, mapping: MappingConfig) -> str | None:
@@ -737,6 +750,9 @@ class MappingManager(CommandRunner):
         )
 
     def _require_source_available(self, mapping_id: str) -> None:
+        """Require an active manager and a source outside recovery."""
+
+        self._require_command_admission()
         if (
             self._homekit_entry_id(self._mapping_by_id[mapping_id])
             in self._reloading_sources
@@ -761,6 +777,12 @@ class MappingManager(CommandRunner):
             and snapshot.source_health.get("homekit_temperature") is SourceHealth.STALE
         )
 
+    def _is_silent_temperature_source(
+        self, mapping: MappingConfig, source_entry_id: str
+    ) -> bool:
+        owns_pair = self._temperature_source_entry_id(mapping) == source_entry_id
+        return owns_pair and self._temperature_source_is_silent(mapping.mapping_id)
+
     async def async_repair_temperature_source(
         self, mapping_id: str, source_entry_id: str
     ) -> str:
@@ -769,9 +791,7 @@ class MappingManager(CommandRunner):
         mapping = self._mapping_by_id.get(mapping_id)
         if self._stopped.is_set() or mapping is None:
             return "source_entry_missing"
-        if self._temperature_source_entry_id(mapping) != source_entry_id:
-            return "source_entry_missing"
-        if not self._temperature_source_is_silent(mapping_id):
+        if not self._is_silent_temperature_source(mapping, source_entry_id):
             return "source_entry_missing"
         task = self._temperature_reload_tasks.get(source_entry_id)
         if task is None:
@@ -799,11 +819,7 @@ class MappingManager(CommandRunner):
             if self._stopped.is_set():
                 return "source_entry_missing"
             self.refresh_mapping(mapping.mapping_id)
-            if self._temperature_source_entry_id(
-                mapping
-            ) != source_entry_id or not self._temperature_source_is_silent(
-                mapping.mapping_id
-            ):
+            if not self._is_silent_temperature_source(mapping, source_entry_id):
                 return "source_entry_missing"
             if self._source_has_commands(source_entry_id):
                 return "source_busy"
@@ -835,8 +851,7 @@ class MappingManager(CommandRunner):
                 self._temperature_reload_tasks.pop(source_entry_id, None)
         # Cancellation during Core unload/setup can strand the source entry in
         # a nonrecoverable transition. Let dispatched reloads reach a terminal
-        # state, even if this drain's caller is cancelled. Core owns cancellation
-        # of its tracked tasks during whole-Home-Assistant shutdown.
+        # state, even if this drain's caller is cancelled.
         await gather(*(shield(task) for _, task in tasks), return_exceptions=True)
 
     @callback
@@ -985,12 +1000,8 @@ class MappingManager(CommandRunner):
             if (registry_entry := registry.async_get(entity_id)) is not None
             and registry_entry.device_id is not None
         }
-        self._unsub_state = (
-            async_track_state_change_event(
-                self.hass, entity_ids, self._handle_state_event
-            )
-            if entity_ids
-            else None
+        self._unsub_state = async_track_state_change_event(
+            self.hass, entity_ids, self._handle_state_event
         )
         self._subscribe_state_reports()
 
@@ -1015,12 +1026,8 @@ class MappingManager(CommandRunner):
                 and (resolved := self.resolve_entity_id(reference))
             ):
                 observed_entity_ids.add(resolved)
-        self._unsub_state_report = (
-            async_track_state_report_event(
-                self.hass, observed_entity_ids, self._handle_state_report_event
-            )
-            if observed_entity_ids
-            else None
+        self._unsub_state_report = async_track_state_report_event(
+            self.hass, observed_entity_ids, self._handle_state_report_event
         )
 
     def _sync_helper_device_links(self) -> None:

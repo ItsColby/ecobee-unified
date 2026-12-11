@@ -81,17 +81,17 @@ advisory cannot establish the physical stage or diagnose HVAC failure.
 The normalizer trims and lowercases comma-separated tokens for cooling stages 1–2, heat-pump or auxiliary stages 1–3, fan, humidifying, dehumidifying, and ventilating. A fan is subordinate to another recognized stage. Multiple remaining stages or a mix of recognized and unknown tokens produce `multiple`. All unknown tokens produce `unknown`. An empty report means reported `idle`. A missing report means unavailable detail.
 
 The climate and equipment sensor share `action_reported_at` and `equipment_reported_at`.
-Recorder excludes these HA receipt times to avoid heartbeat-only records. The
-equipment sensor exposes `action_source`, `selected_source`, and `detail_status`.
+Recorder excludes these HA receipt times to avoid heartbeat-only records.
 Electrical output, power, and efficiency require separate measurements.
 
 ### Compose other equivalent datapoints
 
-The entry's read-only [datapoint manager](../custom_components/ecobee_unified/datapoints.py)
-projects `DatapointConfig` records as sensors or binary sensors. Source bindings
-use registry IDs. HomeKit, Ecobee, Beestat Statistics, and Battery Notes sources
-can prove hardware association through a common device or matching native
-serial. Unified outputs cannot be inputs, preventing composition loops.
+The entry's read-only datapoint manager projects `DatapointConfig` records as
+sensors or binary sensors. Source bindings use registry IDs. HomeKit, Ecobee,
+Beestat Statistics, and Battery Notes sources must pass the
+[datapoint identity check](../custom_components/ecobee_unified/datapoints.py)
+for common Ecobee hardware. Unified outputs cannot be inputs, preventing
+composition loops.
 
 Native units and device classes constrain selection. Compatible temperature and
 duration units can be converted. Other datapoints require matching source and
@@ -111,9 +111,11 @@ association after a binding has been reassigned to another device.
 
 Configured membership publishes the selected list's count and exact bounded
 labels, which are source-specific and unsuitable as stable probe IDs. Empty
-lists are valid and missing lists are unavailable. Profile values retain their
-native representation. Ecobee supplies separate preset and program labels.
-Beestat supplies its program profile reference and label.
+lists are valid and missing lists are unavailable. Profile labels in membership
+context describe the selected list. Profile datapoints retain the
+[native source representation](../custom_components/ecobee_unified/datapoints.py)
+of the current profile. The [operating guide](user-guide.md#centralize-other-datapoints)
+explains which sources report it.
 
 `reported_at` records when Home Assistant received the report. `observed_at`
 records source observation time and stays unset when only receipt time is known.
@@ -275,4 +277,11 @@ suffixes. All attach to the HomeKit device and use native translated names.
 
 The climate publishes bounded source health, selected-source names, vendor context, and comfort-sensor lists. It omits elapsed ages from entity attributes to avoid clock-only Recorder writes. Equipment stage is an enum. AQI, CO2, and VOC are native measurement sensors with declared quantities and units. Source integrations retain their data, and live Unified state can contain source names.
 
-The [diagnostic export](../custom_components/ecobee_unified/diagnostics.py) has a separate allow list. It labels mappings as `mapping_1`, `mapping_2`, and so on and includes schema versions, availability, capability predicates, source health and current ages, field provenance, degradation, and bounded command metadata. It omits mapping names and IDs, sensor names, source entity/device identifiers, raw states and attributes, measurements, command payloads, notification text, credentials, and raw backend errors. Source and command ages are recomputed when diagnostics are requested without publishing a new entity state. Source-service exceptions are translated without propagating arbitrary upstream error text.
+The [diagnostics exporter](../custom_components/ecobee_unified/diagnostics.py)
+defines the allow list for each entry's health and configuration summary.
+It omits mapping names and IDs, sensor names, source entity/device identifiers,
+raw states and attributes, measurements, command payloads, notification text,
+credentials, and raw backend errors. Source and command ages are recomputed
+when diagnostics are requested without publishing a new entity state.
+Source-service exceptions are translated without propagating arbitrary upstream
+error text.

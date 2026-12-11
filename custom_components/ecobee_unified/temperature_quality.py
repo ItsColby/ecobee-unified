@@ -88,34 +88,24 @@ class TemperatureSilence:
         # a boundary already established by the first two.
         del self.changes[SILENT_CLIMATE_CHANGES:]
 
-    def silent(
+    def eligibility_at(
         self,
         identity: SourceIdentity | None,
         precise_changed_at: datetime | None,
-        now: datetime,
-    ) -> bool:
-        """Return whether the precise value missed enough paired changes."""
+    ) -> datetime | None:
+        """Return when this source qualifies as silent after pruning answers."""
 
         if identity is None or identity != self.identity:
-            return False
+            return None
         if precise_changed_at is not None:
             self.changes = [
                 changed for changed in self.changes if changed > precise_changed_at
             ]
-        return (
-            len(self.changes) >= SILENT_CLIMATE_CHANGES
-            and (now - self.changes[0]).total_seconds() >= SILENT_MINIMUM_SECONDS
-        )
+        if len(self.changes) < SILENT_CLIMATE_CHANGES:
+            return None
+        return self.changes[0] + timedelta(seconds=SILENT_MINIMUM_SECONDS)
 
     def reset(self) -> None:
         """Require fresh evidence after a recovery attempt."""
 
         self.changes.clear()
-
-    def deadline(self, now: datetime) -> datetime | None:
-        """Return the next eligibility boundary after answered changes are pruned."""
-
-        if len(self.changes) < SILENT_CLIMATE_CHANGES:
-            return None
-        deadline = self.changes[0] + timedelta(seconds=SILENT_MINIMUM_SECONDS)
-        return deadline if deadline > now else None

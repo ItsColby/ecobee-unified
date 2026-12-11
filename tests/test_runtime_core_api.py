@@ -3546,6 +3546,52 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
             self.assertEqual("homekit", later.provenance["hvac_mode"])
             await manager.async_stop()
 
+    async def test_unchanged_report_recovers_stale_ecobee_and_reschedules_stale_refresh(
+        self,
+    ) -> None:
+        await self.manager.async_stop()
+        ecobee_state = self.hass.states.get(self.ecobee.entity_id)
+        assert ecobee_state is not None
+        base_time = ecobee_state.last_reported
+        stale_at = base_time + timedelta(seconds=DEFAULT_ECOBEE_STALE_SECONDS + 1)
+        manager = MappingManager(self.hass, "stale_entry", (self.mapping,), {})
+        with (
+            patch(
+                "custom_components.ecobee_unified.manager.dt_util.utcnow",
+                return_value=stale_at,
+            ),
+            patch(
+                "custom_components.ecobee_unified.manager.async_call_later",
+                return_value=Mock(),
+            ) as schedule,
+        ):
+            await manager.async_start()
+            self.assertEqual(
+                "stale", manager.snapshot("mapping_a").source_health["ecobee"].value
+            )
+            reported_at = stale_at + timedelta(seconds=10)
+            elapsed = 100
+            with patch(
+                "custom_components.ecobee_unified.manager.dt_util.utcnow",
+                return_value=reported_at + timedelta(seconds=elapsed),
+            ):
+                self.hass.states.async_set(
+                    self.ecobee.entity_id,
+                    ecobee_state.state,
+                    ecobee_state.attributes,
+                    timestamp=reported_at.timestamp(),
+                )
+                await self.hass.async_block_till_done()
+            self.assertEqual(
+                "healthy", manager.snapshot("mapping_a").source_health["ecobee"].value
+            )
+            # The delay is the stale limit less the report's age, plus one second.
+            self.assertEqual(
+                DEFAULT_ECOBEE_STALE_SECONDS - elapsed + 1,
+                schedule.call_args.args[1],
+            )
+            await manager.async_stop()
+
     async def test_target_humidity_uses_one_homekit_writer_and_homekit_report(
         self,
     ) -> None:

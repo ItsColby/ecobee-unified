@@ -34,6 +34,7 @@ from custom_components.ecobee_unified.datapoints import (
 )
 from custom_components.ecobee_unified.manager import MappingManager
 from custom_components.ecobee_unified.models import CommandStatus
+from custom_components.ecobee_unified.source_watch import SourceWatch
 
 from .runtime_fixture import CoreRuntimeTestCase, unified_entry
 
@@ -213,8 +214,8 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
                 ):
                     await async_unload_entry(self.hass, entry)
                 self.assertTrue(self.manager.commands.stopped)
-                self._assert_stopped(self.manager)
                 await entry.runtime_data.datapoints.async_stop()
+                self._assert_stopped(self.manager)
 
     async def _cancel_gated_sensor_setup(self, gate, *, cold: bool):
         """Cancel an entry setup held at the sensor platform; return its old state.
@@ -549,13 +550,15 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
 
             return subscribe_with_record
 
+        registry_listeners: list[str] = []
         listen = bus_class.async_listen
 
         def capture_registry_listener(bus, event_type, listener, *args, **kwargs):
             cancel = listen(bus, event_type, listener, *args, **kwargs)
-            if isinstance(getattr(listener, "__self__", None), MappingManager):
+            if isinstance(getattr(listener, "__self__", None), SourceWatch):
                 cancel = Mock(wraps=cancel)
                 subscriptions.append(cancel)
+                registry_listeners.append(event_type)
             return cancel
 
         with (
@@ -610,6 +613,10 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
                     manager.commands.pending_revision(mapping.mapping_id)
                 )
                 self.assertGreaterEqual(len(deadlines), 3)
+                self.assertCountEqual(
+                    ["entity_registry_updated", "device_registry_updated"],
+                    registry_listeners,
+                )
                 self.assertGreaterEqual(len(subscriptions), 4)
                 setup.cancel()
                 with self.assertRaises(asyncio.CancelledError):

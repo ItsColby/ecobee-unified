@@ -36,6 +36,9 @@ class SilentSourceReload:
         self._tasks: dict[str, Task[str]] = {}
         self._reloading: set[str] = set()
 
+    def has_undispatched_tasks(self) -> bool:
+        return any(entry_id not in self._reloading for entry_id in self._tasks)
+
     def is_reloading(self, source_entry_id: str | None) -> bool:
         return source_entry_id in self._reloading
 

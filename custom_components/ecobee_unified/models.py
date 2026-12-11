@@ -139,11 +139,14 @@ def mapping_unique_ids(mapping: MappingConfig) -> set[tuple[str, str]]:
         ("climate", mapping.mapping_id),
         ("number", f"{mapping.mapping_id}_{SUFFIX_MINIMUM_FAN_RUNTIME}"),
         ("binary_sensor", f"{mapping.mapping_id}_{SUFFIX_SOURCE_DEGRADED}"),
-        ("sensor", f"{mapping.mapping_id}_{SUFFIX_EQUIPMENT_STAGE}"),
+        *(
+            ("sensor", f"{mapping.mapping_id}_{suffix}")
+            for suffix in mapping_sensor_suffixes(mapping)
+        ),
         *(
             (role.domain, f"{mapping.mapping_id}_{role.owned_suffix}")
             for key, role in SOURCE_ROLES.items()
-            if role.owned_suffix and getattr(mapping, key)
+            if role.owned_suffix and role.domain != "sensor" and getattr(mapping, key)
         ),
     }
 

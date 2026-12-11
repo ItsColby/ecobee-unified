@@ -13,7 +13,12 @@ from unittest.mock import Mock
 from homeassistant import loader
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.config_entries import ConfigEntries
-from homeassistant.const import ATTR_DEVICE_CLASS, ATTR_UNIT_OF_MEASUREMENT
+from homeassistant.const import (
+    ATTR_DEVICE_CLASS,
+    ATTR_UNIT_OF_MEASUREMENT,
+    EVENT_STATE_CHANGED,
+    EVENT_STATE_REPORTED,
+)
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -162,6 +167,10 @@ class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
 
         manager = manager or self.manager
         self.assertTrue(manager.commands.stopped)
+        self.assertFalse(manager.reload.has_undispatched_tasks())
+        self._assert_footprint_released(
+            live_fixture_manager=manager is not self.manager
+        )
         for mapping in manager.mappings:
             mapping_id = mapping.mapping_id
             try:
@@ -203,7 +212,12 @@ class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
         await self._advance(HOMEKIT_PAIR_SETTLE_SECONDS + 0.01)
 
     async def _wait_for_admission_close(self, manager: MappingManager) -> None:
-        await asyncio.wait_for(manager.commands.async_wait_stopped(), 10)
+        async def closed() -> None:
+            # Stop exposes no event to await.
+            while not manager.commands.stopped:  # noqa: ASYNC110
+                await asyncio.sleep(0)
+
+        await asyncio.wait_for(closed(), 10)
 
     async def _prepare_frozen_pair(self) -> None:
         """Start near an agreeing value whose last precise change is old."""
@@ -234,6 +248,33 @@ class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
                 timestamp=(dt_util.utcnow() - timedelta(seconds=seconds)).timestamp(),
             )
             await asyncio.sleep(0)
+
+    def _runtime_footprint(self) -> dict[str, int]:
+        """Count the bus listeners a runtime can leak."""
+
+        listeners = self.hass.bus.async_listeners()
+        return {
+            event_type: listeners.get(event_type, 0)
+            for event_type in (
+                EVENT_STATE_CHANGED,
+                EVENT_STATE_REPORTED,
+                er.EVENT_ENTITY_REGISTRY_UPDATED,
+                dr.EVENT_DEVICE_REGISTRY_UPDATED,
+            )
+        }
+
+    def _assert_footprint_released(self, *, live_fixture_manager: bool) -> None:
+        """Fail when a stopped runtime left bus listeners behind.
+
+        The fixture manager's own share stays expected while it still runs.
+        """
+
+        expected = dict(self._idle_footprint)
+        if live_fixture_manager and not self.manager.commands.stopped:
+            for key, value in self._running_footprint.items():
+                expected[key] += value - self._idle_footprint[key]
+        actual = self._runtime_footprint()
+        self.assertEqual(expected, actual)
 
     def _assert_datapoints_stopped(self, datapoints: DatapointManager | None) -> None:
         assert datapoints is not None
@@ -345,7 +386,9 @@ class CoreRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
             self.ecobee_aqi.id,
         )
         self.manager = MappingManager(self.hass, "entry_a", (self.mapping,), {})
+        self._idle_footprint = self._runtime_footprint()
         await self.manager.async_start()
+        self._running_footprint = self._runtime_footprint()
 
     def _add_mapping_entry(self) -> MockConfigEntry:
         """Add the current-schema entry holding the fixture mapping."""

@@ -34,7 +34,6 @@ class TemperatureObservation:
 class TemperatureVerdict:
     """The precise source's current eligibility and next silence boundary."""
 
-    usable: bool
     recovery_pending: bool
     silent: bool
     silence_at: datetime | None
@@ -110,7 +109,7 @@ class PreciseTemperatureGuard:
                 )
         if silence_at is not None and now >= silence_at:
             self.cancel_candidate()
-            return TemperatureVerdict(False, False, True, None)
+            return TemperatureVerdict(False, True, None)
 
         if observation is None or agrees is not False:
             self.cancel_candidate()
@@ -124,9 +123,7 @@ class PreciseTemperatureGuard:
         else:
             self._observe_disagreement(observation, pair_pending, settled)
         recovery_pending = self._rejected is not None
-        return TemperatureVerdict(
-            agrees is True and not recovery_pending, recovery_pending, False, silence_at
-        )
+        return TemperatureVerdict(recovery_pending, False, silence_at)
 
     def _observe_disagreement(
         self,

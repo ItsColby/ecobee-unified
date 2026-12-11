@@ -1043,9 +1043,9 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                 await asyncio.wait_for(asyncio.shield(active), timeout=1)
                 publish.assert_not_called()
             self.assertEqual(1, len(calls))
-            self._assert_stopped(manager)
             self.assertIsNot(manager, entry.runtime_data.manager)
             self.assertTrue(await self.hass.config_entries.async_unload(entry.entry_id))
+            self._assert_stopped(manager)
 
         finally:
             release.set()

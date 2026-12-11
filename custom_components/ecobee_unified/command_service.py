@@ -80,11 +80,6 @@ class CommandService:
     def stopped(self) -> bool:
         return self._stopped.is_set()
 
-    async def async_wait_stopped(self) -> None:
-        """Wait for admission to close."""
-
-        await self._stopped.wait()
-
     def stop(self) -> None:
         """Close admission while letting dispatched calls return to their callers."""
 

@@ -30,7 +30,12 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import DOMAIN
-from .models import ABSOLUTE_ZERO, UNAVAILABLE_STATES, finite_number
+from .models import (
+    ABSOLUTE_ZERO,
+    UNAVAILABLE_STATES,
+    finite_number,
+    nonnegative_number,
+)
 from .source_contracts import climate_temperature_unit, homekit_action_contract_valid
 
 type DatapointKind = Literal[
@@ -78,8 +83,8 @@ def _optional_text(value: Any, reason: str) -> str | None:
 
 
 def _nonnegative(value: Any, reason: str) -> float:
-    number = _finite_number(value, reason)
-    if number < 0:
+    number = nonnegative_number(value)
+    if number is None:
         raise ValueError(reason)
     return number
 

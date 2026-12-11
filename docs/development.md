@@ -42,7 +42,6 @@ For climate temperature changes, assert both the published state and entity prop
 
 [`translations/en.json`](../custom_components/ecobee_unified/translations/en.json)
 owns the English forms, entity labels, Repairs, and translated action errors.
-Keep this single runtime translation owner; do not add a `strings.json` mirror.
 [`services.yaml`](../custom_components/ecobee_unified/services.yaml) owns action
 editor names, descriptions, and selectors.
 [`services.py`](../custom_components/ecobee_unified/services.py) defines native
@@ -59,7 +58,10 @@ to scan Git history with [the configured rules](../.gitleaks.toml).
 
 ## Maintain the support contract
 
-Before adopting a new Core and harness pair, [review the upstream change](upstream-contracts.md#reviewing-an-upstream-change).
+Before adopting a new Core and harness pair, review the affected implementation
+at the proposed Core tag and any library a writer relies on. Accessory model,
+firmware, and account behavior require
+[installation-specific evidence](user-guide.md#verify-an-installation-before-moving-its-consumers).
 Manually update the Python pins together, then [validate](#work-on-one-change).
 The [auto-merge workflow](../.github/workflows/dependabot-auto-merge.yaml) handles
 Dependabot's Actions and pre-commit changes.

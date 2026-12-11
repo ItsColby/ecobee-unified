@@ -1065,7 +1065,7 @@ def finite_number(value: object, *, allow_text: bool = False) -> float | None:
         return None
     try:
         number = float(value)
-    except OverflowError, TypeError, ValueError:
+    except OverflowError, ValueError:
         return None
     return number if isfinite(number) else None
 

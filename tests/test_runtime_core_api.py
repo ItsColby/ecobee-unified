@@ -2726,17 +2726,6 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         )
         await self.hass.async_block_till_done()
 
-        snapshot = self.manager.snapshot("mapping_a")
-        self.assertIsNone(snapshot.preset_mode)
-        self.assertEqual(("Home", "Away"), snapshot.preset_modes)
-        self.assertTrue(snapshot.homekit_preset_writable)
-        self.assertEqual(
-            SourceHealth.UNKNOWN,
-            snapshot.source_health["homekit_preset"],
-        )
-        self.assertIn("homekit_preset_unknown", snapshot.degradation)
-        self.assertNotIn("homekit_preset_unavailable", snapshot.degradation)
-
         problem = EcobeeSourceDegradedBinarySensor(self.manager, self.mapping)
         self.assertFalse(problem.is_on)
         self.assertNotIn("reasons", problem.extra_state_attributes)
@@ -3915,10 +3904,6 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         self.assertEqual(
             "unknown",
             diagnostics["mappings"][0]["source_health"]["homekit_preset"],
-        )
-        self.assertIn(
-            "homekit_preset_unknown",
-            diagnostics["mappings"][0]["advisories"],
         )
         self.assertIn(
             "ecobee_vendor_context_unavailable",

@@ -81,8 +81,7 @@ advisory cannot establish the physical stage or diagnose HVAC failure.
 The normalizer trims and lowercases comma-separated tokens for cooling stages 1–2, heat-pump or auxiliary stages 1–3, fan, humidifying, dehumidifying, and ventilating. A fan is subordinate to another recognized stage. Multiple remaining stages or a mix of recognized and unknown tokens produce `multiple`. All unknown tokens produce `unknown`. An empty report means reported `idle`. A missing report means unavailable detail.
 
 The climate and equipment sensor share `action_reported_at` and `equipment_reported_at`.
-Recorder excludes these HA receipt times to avoid heartbeat-only records. The
-equipment sensor exposes `action_source`, `selected_source`, and `detail_status`.
+Recorder excludes these HA receipt times to avoid heartbeat-only records.
 Electrical output, power, and efficiency require separate measurements.
 
 ### Compose other equivalent datapoints

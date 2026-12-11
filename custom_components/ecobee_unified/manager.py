@@ -851,8 +851,7 @@ class MappingManager(CommandRunner):
                 self._temperature_reload_tasks.pop(source_entry_id, None)
         # Cancellation during Core unload/setup can strand the source entry in
         # a nonrecoverable transition. Let dispatched reloads reach a terminal
-        # state, even if this drain's caller is cancelled. Core owns cancellation
-        # of its tracked tasks during whole-Home-Assistant shutdown.
+        # state, even if this drain's caller is cancelled.
         await gather(*(shield(task) for _, task in tasks), return_exceptions=True)
 
     @callback

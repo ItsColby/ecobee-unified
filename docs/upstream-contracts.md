@@ -25,15 +25,7 @@ can therefore block a retry in the same Home Assistant instance. Unified
 leaves that cache alone and performs
 [entry cleanup](architecture.md#keep-configuration-and-entity-identity-stable).
 After global setup completes, cancellation must still allow a clean entry
-reload. [Lifecycle tests](../tests/test_setup_lifecycle.py) cover both cases
-and cleanup after a concurrent failed retry.
-
-## Reviewing an upstream change
-
-Review the affected implementation at the proposed Core tag and any library a
-writer relies on. [Regression-test the affected native boundary](development.md#work-on-one-change).
-Accessory model, firmware, and account behavior require
-[installation-specific evidence](user-guide.md#verify-an-installation-before-moving-its-consumers).
+reload.
 
 [hk-connection]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/components/homekit_controller/connection.py
 [hk-climate]: https://raw.githubusercontent.com/home-assistant/core/2026.12.0/homeassistant/components/homekit_controller/climate.py

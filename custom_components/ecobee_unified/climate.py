@@ -403,9 +403,7 @@ class EcobeeUnifiedClimate(EcobeeUnifiedEntity, ClimateEntity):
     ) -> None:
         """Set explicit Ecobee sensor participation exactly once."""
 
-        if len(device_ids) != len(set(device_ids)) or any(
-            not item for item in device_ids
-        ):
+        if len(device_ids) != len(set(device_ids)):
             raise_validation("invalid_sensor_selection")
         if not self._manager.ecobee_sensor_devices_valid(
             self._mapping.mapping_id, device_ids

@@ -125,7 +125,7 @@ def temperature_source_unit(
     """Validate temperature metadata and present numeric state consistently.
 
     Explicit live class/unit attributes belong to the current value, including
-    invalid null or empty attributes. Registry metadata fills only absent keys.
+    invalid null or empty attributes.
     Missing, unknown, or unavailable state retains a valid metadata contract;
     availability, association, conversion, and physical limits have other owners.
     """
@@ -160,10 +160,9 @@ def homekit_action_contract_valid(
     """Reject action roles contradicted by supported public entity metadata.
 
     Current Mode has a supported option contract. HomeKit marks Clear Hold with
-    the ``clear_hold`` translation key; a registry entry written before that
-    marker existed has none until HomeKit re-registers it, so an uncategorized,
-    classless button without a key is still accepted. Association and current
-    writer availability are separate caller checks.
+    the ``clear_hold`` translation key; older entries lack it, so an
+    uncategorized, classless button without a key is still accepted.
+    Association and current writer availability are separate caller checks.
     """
 
     entry = er.async_get(hass).async_get(entity_reference)

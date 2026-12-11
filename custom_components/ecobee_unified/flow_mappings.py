@@ -11,7 +11,11 @@ import probatio
 from homeassistant.const import CONF_NAME
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.selector import TextSelector
+from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
+    TextSelector,
+)
 
 from .const import (
     CONF_ADD_ANOTHER,
@@ -28,13 +32,6 @@ from .const import (
 )
 from .flow_common import (
     BOOLEAN_SELECTOR,
-    ECOBEE_CLIMATE_SELECTOR,
-    ECOBEE_NOTIFY_SELECTOR,
-    ECOBEE_SENSOR_SELECTOR,
-    HOMEKIT_BUTTON_SELECTOR,
-    HOMEKIT_CLIMATE_SELECTOR,
-    HOMEKIT_SELECT_SELECTOR,
-    HOMEKIT_SENSOR_SELECTOR,
     _resolved_or_reference,
 )
 from .models import MappingConfig
@@ -47,6 +44,27 @@ from .source_contracts import (
     temperature_source_unit,
 )
 
+HOMEKIT_CLIMATE_SELECTOR = EntitySelector(
+    EntitySelectorConfig(domain="climate", integration="homekit_controller")
+)
+ECOBEE_CLIMATE_SELECTOR = EntitySelector(
+    EntitySelectorConfig(domain="climate", integration="ecobee")
+)
+HOMEKIT_SENSOR_SELECTOR = EntitySelector(
+    EntitySelectorConfig(domain="sensor", integration="homekit_controller")
+)
+ECOBEE_SENSOR_SELECTOR = EntitySelector(
+    EntitySelectorConfig(domain="sensor", integration="ecobee")
+)
+HOMEKIT_SELECT_SELECTOR = EntitySelector(
+    EntitySelectorConfig(domain="select", integration="homekit_controller")
+)
+HOMEKIT_BUTTON_SELECTOR = EntitySelector(
+    EntitySelectorConfig(domain="button", integration="homekit_controller")
+)
+ECOBEE_NOTIFY_SELECTOR = EntitySelector(
+    EntitySelectorConfig(domain="notify", integration="ecobee")
+)
 _AIR_QUALITY_FIELDS = {
     CONF_ECOBEE_AQI_ENTITY: "aqi",
     CONF_ECOBEE_CO2_ENTITY: "co2",

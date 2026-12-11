@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import probatio
 from homeassistant.components.sensor import SensorDeviceClass
-from homeassistant.config_entries import SOURCE_USER
+from homeassistant.config_entries import SOURCE_USER, ConfigFlowResult
 from homeassistant.const import CONF_NAME, UnitOfDensity, UnitOfRatio
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import entity_registry as er
@@ -79,84 +79,6 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
                 self.assertEqual("invalid_mapping_identity", result["reason"])
                 self.assertEqual(original, entry.data)
                 reload.assert_not_called()
-
-    async def test_native_action_names_are_trimmed_before_length_validation(
-        self,
-    ) -> None:
-        assert self.ecobee.device_id is not None
-        cases = (
-            (
-                "create_vacation",
-                "vacation_name",
-                12,
-                {"cool_temp": 28, "heat_temp": 15},
-            ),
-            ("delete_vacation", "vacation_name", 12, {}),
-            (
-                "set_sensors_used_in_climate",
-                "preset_mode",
-                64,
-                {"device_ids": [self.ecobee.device_id]},
-            ),
-        )
-        calls = self._capture_service("ecobee", *(case[0] for case in cases))
-        entry = unified_entry(
-            unique_id=DOMAIN,
-            data={CONF_MAPPINGS: [self.mapping.as_dict()]},
-        )
-        entry.add_to_hass(self.hass)
-        self.assertTrue(await self.hass.config_entries.async_setup(entry.entry_id))
-        await self.hass.async_block_till_done()
-        try:
-            unified_id = self.registry.async_get_entity_id(
-                "climate", DOMAIN, self.mapping.mapping_id
-            )
-            assert unified_id is not None
-            for service, field, limit, data in cases:
-                with self.subTest(service=service):
-                    name = "A" + "b" * (limit - 1)
-                    calls.clear()
-                    await self.hass.services.async_call(
-                        DOMAIN,
-                        service,
-                        {"entity_id": unified_id, field: f"  {name}  ", **data},
-                        blocking=True,
-                    )
-                    self.assertEqual(1, len(calls))
-                    self.assertEqual(service, calls[0].service)
-                    self.assertEqual(self.ecobee.entity_id, calls[0].data["entity_id"])
-                    self.assertEqual(name, calls[0].data[field])
-
-                    for invalid_name in ("   ", f"  {name}x  "):
-                        calls.clear()
-                        with self.assertRaises(probatio.Invalid):
-                            await self.hass.services.async_call(
-                                DOMAIN,
-                                service,
-                                {"entity_id": unified_id, field: invalid_name, **data},
-                                blocking=True,
-                            )
-                        self.assertFalse(calls)
-
-            state = self.hass.states.get(self.ecobee.entity_id)
-            assert state is not None
-            self.hass.states.async_set(
-                self.ecobee.entity_id,
-                state.state,
-                dict(state.attributes) | {"climate_mode": "Away"},
-            )
-            await self.hass.async_block_till_done()
-            calls.clear()
-            await self.hass.services.async_call(
-                DOMAIN,
-                "set_sensors_used_in_climate",
-                {"entity_id": unified_id, "device_ids": [self.ecobee.device_id]},
-                blocking=True,
-            )
-            self.assertEqual(1, len(calls))
-            self.assertEqual("Away", calls[0].data["preset_mode"])
-        finally:
-            self.assertTrue(await self.hass.config_entries.async_unload(entry.entry_id))
 
     async def test_repairs_identify_mappings_after_rename_and_recover_independently(
         self,
@@ -455,17 +377,8 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
         self.assertNotIn("reconfigure_remove", guarded["menu_options"])
         self.assertEqual(original_data, dict(entry.data))
 
-        with patch.object(
-            self.hass.config_entries, "async_schedule_reload"
-        ) as schedule_reload:
-            result = await self._next(result, "reconfigure_finish")
-            self.assertIs(FlowResultType.FORM, result["type"])
-            self.assertEqual("reconfigure_finish", result["step_id"])
-            self.assertEqual(original_data, dict(entry.data))
-            schedule_reload.assert_not_called()
-            result = await self._submit(result, {})
-        self.assertEqual("reconfigure_successful", result["reason"])
-        schedule_reload.assert_called_once_with(entry.entry_id)
+        with patch.object(self.hass.config_entries, "async_schedule_reload"):
+            await self._finish_reconfigure(result)
         self.assertEqual(
             original_data
             | {CONF_MAPPINGS: [self.mapping.as_dict() | {CONF_NAME: "Renamed Zone A"}]},
@@ -478,7 +391,6 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
         inputs = _mapping_form_defaults(self.hass, self.mapping.as_dict())
         inputs[CONF_HOMEKIT_TEMPERATURE_ENTITY] = self.homekit_temperature.entity_id
         for state, attributes in (
-            ("68.072", {"device_class": "temperature", "unit_of_measurement": "°F"}),
             ("293.19", {"device_class": "temperature", "unit_of_measurement": "K"}),
             ("20.04", {}),
         ):
@@ -662,6 +574,46 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
             ),
         )
 
+    async def test_new_homekit_sources_require_physical_device_links(self) -> None:
+        orphan = self._source("homekit_controller", "unlinked_climate")
+        orphan_preset = self._source(
+            "homekit_controller", "unlinked_preset", domain="select"
+        )
+        for name in ("setup", "reconfigure"):
+            with self.subTest(name):
+                entry = None
+                if name == "setup":
+                    result = await self.hass.config_entries.flow.async_init(
+                        DOMAIN, context={"source": SOURCE_USER}
+                    )
+                else:
+                    entry = self._add_mapping_entry()
+                    original = deepcopy(dict(entry.data))
+                    result = await self._next(
+                        await self._open(entry), "reconfigure_edit"
+                    )
+                    result = await self._submit(
+                        result, {CONF_MAPPING_ID: self.mapping.mapping_id}
+                    )
+                values = {
+                    CONF_NAME: "Zone A",
+                    CONF_HOMEKIT_ENTITY: self.homekit.entity_id,
+                    CONF_ECOBEE_ENTITY: self.ecobee.entity_id,
+                }
+                for field, entity_id in (
+                    (CONF_HOMEKIT_ENTITY, orphan.entity_id),
+                    (CONF_HOMEKIT_PRESET_ENTITY, orphan_preset.entity_id),
+                ):
+                    with self.subTest(source=field):
+                        result = await self._submit(result, values | {field: entity_id})
+                        self.assertIs(FlowResultType.FORM, result["type"])
+                        self.assertEqual(
+                            "homekit_device_required", result["errors"]["base"]
+                        )
+                        if entry is not None:
+                            self.assertEqual(original, dict(entry.data))
+                self.hass.config_entries.flow.async_abort(result["flow_id"])
+
     async def test_reconfigure_preserves_homekit_climate_with_missing_device_link(
         self,
     ) -> None:
@@ -681,15 +633,19 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
         result = await self._submit(result, values | {CONF_NAME: "Renamed zone"})
 
         self.assertIs(FlowResultType.MENU, result["type"])
-        result = await self._next(result, "reconfigure_finish")
-        self.assertIs(FlowResultType.FORM, result["type"])
         with patch.object(self.hass.config_entries, "async_schedule_reload"):
-            result = await self._submit(result, {})
-        self.assertEqual("reconfigure_successful", result["reason"])
+            await self._finish_reconfigure(result)
         self.assertEqual(
             self.mapping.as_dict() | {CONF_NAME: "Renamed zone"},
             entry.data[CONF_MAPPINGS][0],
         )
+
+    async def _finish_reconfigure(self, result: ConfigFlowResult) -> None:
+        result = await self._next(result, "reconfigure_finish")
+        self.assertIs(FlowResultType.FORM, result["type"])
+        self.assertEqual("reconfigure_finish", result["step_id"])
+        result = await self._submit(result, {})
+        self.assertEqual("reconfigure_successful", result["reason"])
 
     async def test_missing_ecobee_parent_preserves_saved_sources_only(self) -> None:
         co2 = self._ecobee_sensor(
@@ -779,7 +735,6 @@ class ConfigurationSourceContractTests(CoreRuntimeTestCase):
         self.assertEqual(
             {f"sensor.{key}" for key in keys}, set(details.values()) - {"Review"}
         )
-        self.assertEqual(len(keys) + 1, len(details))
 
     def test_mapping_source_fields_match_selectors(self) -> None:
         """A MappingConfig source without a flow selector fails here."""

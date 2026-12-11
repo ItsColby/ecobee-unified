@@ -34,8 +34,11 @@ Use pytest for the complete suite: unittest discovery alone does not collect the
 module-level async Home Assistant tests.
 
 Fixtures exercise real Core registries, state machines, and dispatch with
-simulated sources and writers. Add regressions at the affected boundary. For
-timing and lifecycle changes, cover success and interruption or late events.
+simulated sources and writers. Add a regression as a named row in the table
+of the test that owns the behavior, using a named subtest or a pytest
+parameter ID. Add a test or module only when no existing test owns the
+behavior. For timing and lifecycle changes, cover success and interruption or
+late events.
 For climate temperature changes, assert both the published state and entity properties.
 
 ### Maintain the native help alongside behavior

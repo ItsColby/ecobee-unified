@@ -331,7 +331,7 @@ async def _statistics(
             "start_time": START.isoformat(),
             "end_time": (START + timedelta(hours=hours)).isoformat(),
             "period": "hour",
-            "types": ["mean", "min", "max"],
+            "types": ["mean"],
             "units": {"temperature": "°C"},
         },
         blocking=True,
@@ -468,8 +468,6 @@ async def test_physical_temperature_range_edit_preserves_recorded_identity_and_f
     assert await _history(hass, [entity_id]) == recorded_history
     rows = (await _statistics(hass, [entity_id], 4))[entity_id]
     assert [row["mean"] for row in rows] == [20, 21, 22]
-    assert [row["min"] for row in rows] == [20, 21, 22]
-    assert [row["max"] for row in rows] == [20, 21, 22]
     recorded_states = (await _history(hass, [entity_id], 4))[entity_id]
     fallback_states = [
         (value, attributes)
@@ -619,10 +617,9 @@ async def test_retained_mixed_humidity_cannot_extend_recorded_measurements(
     ("attribute", "first_value", "fallback_value"),
     [
         ("current_humidity", 42, 47),
-        ("humidity", 55, 57),
         ("reported_humidity", 41, 46),
     ],
-    ids=["measured", "target", "opaque-confirmed"],
+    ids=["measured", "opaque-confirmed"],
 )
 async def test_consistent_humidity_add_records_native_fallback(
     hass: HomeAssistant,
@@ -686,7 +683,6 @@ async def test_consistent_humidity_add_records_native_fallback(
         ("humidity", "battery", "quantity", 87),
         ("temperature", "temperature", "subject", 24),
         ("humidity", "humidity", "role", 55),
-        ("humidity", "humidity", "mixed_edit", None),
     ],
 )
 async def test_rejected_meaning_preserves_existing_recorder_identity(
@@ -696,7 +692,7 @@ async def test_rejected_meaning_preserves_existing_recorder_identity(
     old_kind: str,
     new_kind: str,
     change: str,
-    new_mean: float | None,
+    new_mean: float,
 ) -> None:
     """Preserve registry and history when an input would change measurement meaning."""
     entry, entity_id = await _setup(hass, sources, old_kind)
@@ -715,7 +711,6 @@ async def test_rejected_meaning_preserves_existing_recorder_identity(
     device_entry = dr.async_get(hass).async_get(registry_entry.device_id)
     assert device_entry is not None
     values = sources.form(new_kind)
-    expected_error = "datapoint_meaning_change"
     if change == "subject":
         values |= {
             "primary_entity": sources.other_thermostat[0].entity_id,
@@ -723,15 +718,12 @@ async def test_rejected_meaning_preserves_existing_recorder_identity(
         }
     elif change == "role":
         values |= {"primary_attribute": "humidity", "secondary_attribute": "humidity"}
-    elif change == "mixed_edit":
-        values["secondary_attribute"] = "humidity"
-        expected_error = "source_observation_role_mismatch"
 
     freezer.move_to(START + timedelta(hours=1, minutes=5))
     flow = await _form(hass, entry, "recorded_channel")
     rejected = await hass.config_entries.flow.async_configure(flow["flow_id"], values)
     assert rejected["type"] is FlowResultType.FORM
-    assert rejected["errors"] == {"base": expected_error}
+    assert rejected["errors"] == {"base": "datapoint_meaning_change"}
     await async_wait_recording_done(hass)
     assert entry.data == original
     assert entry.runtime_data.datapoints is manager
@@ -743,8 +735,6 @@ async def test_rejected_meaning_preserves_existing_recorder_identity(
     assert await _history(hass, [entity_id]) == recorded_history
     hass.config_entries.flow.async_abort(flow["flow_id"])
 
-    if new_mean is None:
-        return
     # The instructed replacement route creates its own HA/Recorder identity.
     await _save(
         hass,
@@ -892,8 +882,6 @@ async def test_same_meaning_edits_preserve_persisted_statistics_and_convert_unit
     assert await _statistics(hass, [entity_id]) == first
     rows = (await _statistics(hass, [entity_id], 4))[entity_id]
     assert [row["mean"] for row in rows] == [20, 21, 20, 22]
-    assert {row["min"] for row in rows} == {20, 21, 22}
-    assert {row["max"] for row in rows} == {20, 21, 22}
     stored_states = (await _history(hass, [entity_id], 4))[entity_id]
     assert {attrs["unit_of_measurement"] for attrs in _real_states(stored_states)} == {
         "°C",

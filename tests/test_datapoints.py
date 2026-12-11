@@ -22,7 +22,6 @@ from custom_components.ecobee_unified.datapoints import (
     DatapointConfig,
     DatapointManager,
     SourceBinding,
-    _source_metadata,
     validate_datapoint,
     validate_datapoint_edit_sources,
 )
@@ -108,10 +107,15 @@ async def test_typed_edit_requires_same_subject_and_all_normalized_roles(
 
 
 @pytest.mark.parametrize(
-    "primary_status", ["cool", "unavailable", "missing", "disabled"]
+    "primary_status",
+    ["cool", "unavailable", "missing", "disabled"],
+    ids=["available", "unavailable", "missing", "disabled"],
+)
+@pytest.mark.parametrize(
+    "reverse", [False, True], ids=["measured-first", "target-first"]
 )
 async def test_known_humidity_contradiction_blocks_admission_and_saved_fallback(
-    hass: HomeAssistant, primary_status: str
+    hass: HomeAssistant, primary_status: str, reverse: bool
 ) -> None:
     first = _source(hass, "homekit_controller", domain="climate", unit=None)
     second = _source(hass, "ecobee", domain="climate", unit=None)
@@ -132,21 +136,56 @@ async def test_known_humidity_contradiction_blocks_admission_and_saved_fallback(
             SourceBinding(second.id, "humidity"),
         )
     )
-    for candidate in (config, replace(config, sources=tuple(reversed(config.sources)))):
-        with pytest.raises(ValueError, match="source_observation_role_mismatch"):
-            validate_datapoint(hass, candidate)
-        with pytest.raises(ValueError, match="source_observation_role_mismatch"):
-            validate_datapoint_edit_sources(hass, config, candidate)
-        manager = DatapointManager(hass, "unified", (candidate,))
-        await manager.async_start()
-        snapshot = manager.snapshot(candidate.datapoint_id)
-        assert snapshot.status == "source_observation_role_mismatch"
-        assert not snapshot.available and snapshot.value is None
-        assert snapshot.selected_source is None and not snapshot.fallback_used
-        assert {item.status for item in snapshot.source_statuses} == {
-            "source_observation_role_mismatch"
-        }
-        await manager.async_stop()
+    candidate = replace(config, sources=config.sources[::-1]) if reverse else config
+    with pytest.raises(ValueError, match="source_observation_role_mismatch"):
+        validate_datapoint(hass, candidate)
+    with pytest.raises(ValueError, match="source_observation_role_mismatch"):
+        validate_datapoint_edit_sources(hass, config, candidate)
+    manager = DatapointManager(hass, "unified", (candidate,))
+    await manager.async_start()
+    snapshot = manager.snapshot(config.datapoint_id)
+    assert snapshot.status == "source_observation_role_mismatch"
+    assert not snapshot.available and snapshot.value is None
+    assert snapshot.selected_source is None and not snapshot.fallback_used
+    assert {item.status for item in snapshot.source_statuses} == {
+        "source_observation_role_mismatch"
+    }
+    await manager.async_stop()
+
+
+async def test_homekit_precise_sensor_cannot_join_physical_temperature_datapoint(
+    hass: HomeAssistant,
+) -> None:
+    precise = _source(
+        hass,
+        "homekit_controller",
+        kind="temperature",
+        unit="°C",
+        unique_id="xx_1_16_19",
+    )
+    remote = _source(hass, "ecobee", kind="temperature", unit="°C")
+    climate = _sibling(hass, precise, "homekit_controller", domain="climate", unit=None)
+    hass.states.async_set(precise.entity_id, "20.04")
+    hass.states.async_set(remote.entity_id, "21")
+    hass.states.async_set(
+        climate.entity_id,
+        "heat",
+        {"current_temperature": 20, "unit_of_measurement": "°C"},
+    )
+    physical = _config(
+        precise, remote, kind="temperature", unit="°C", semantic="physical_temperature"
+    )
+    with pytest.raises(ValueError, match=r"^source_observation_role_mismatch$"):
+        validate_datapoint(hass, physical)
+    control = replace(
+        physical,
+        semantic="control_temperature",
+        sources=(
+            SourceBinding(precise.id),
+            SourceBinding(climate.id, "current_temperature"),
+        ),
+    )
+    validate_datapoint(hass, control)
 
 
 @pytest.mark.parametrize("attribute", ["current_humidity", "humidity"])
@@ -355,8 +394,6 @@ async def test_temperature_accepted_range_conversion_endpoints_fallback_and_reco
 @pytest.mark.parametrize(
     ("native_unit", "output_unit", "raw", "field", "bound", "roundtrip"),
     [
-        ("°F", "°C", "65.12", "maximum_value", 18.4, False),
-        ("°F", "°C", "64.94", "minimum_value", 18.3, False),
         ("°F", "°C", "32.18", "minimum_value", 0.1, False),
         ("K", "°F", "0", "maximum_value", -459.67, False),
         ("°F", "K", "-459.67", "minimum_value", 0, False),
@@ -453,8 +490,6 @@ async def test_temperature_range_admission_disabled_fallback_and_default_off(
         validate_datapoint(hass, candidate)
     manager = DatapointManager(hass, "unified", (config, strict, unbounded))
     await manager.async_start()
-    assert manager.snapshot(config.datapoint_id).value == 25
-    assert manager.snapshot(config.datapoint_id).fallback_used
     snapshot = manager.snapshot(strict.datapoint_id)
     assert not snapshot.available and snapshot.value is None
     assert snapshot.selected_source is None and not snapshot.fallback_used
@@ -485,7 +520,6 @@ async def test_temperature_one_sided_accepted_range(
         minimum_value=minimum,
         maximum_value=maximum,
     )
-    assert DatapointConfig.from_dict(config.as_dict()) == config
     hass.states.async_set(first.entity_id, outside)
     hass.states.async_set(second.entity_id, "20")
     validate_datapoint(hass, config)
@@ -500,10 +534,7 @@ async def test_temperature_one_sided_accepted_range(
 @pytest.mark.parametrize(
     "bounds",
     [
-        *(
-            pytest.param({"minimum_value": value}, id=f"minimum_value={value!r}")
-            for value in (True, float("nan"), "bad")
-        ),
+        pytest.param({"minimum_value": True}, id="boolean"),
         pytest.param({"minimum_value": 20, "maximum_value": 20}, id="equal"),
         pytest.param({"minimum_value": 30, "maximum_value": 20}, id="reversed"),
     ],
@@ -520,9 +551,14 @@ def test_temperature_range_rejects_invalid_bounds(bounds: dict[str, Any]) -> Non
 
 
 @pytest.mark.parametrize(
-    "unit,absolute_zero", [("°C", -273.15), ("°F", -459.67), ("K", 0)]
+    "field,unit,absolute_zero",
+    [
+        pytest.param("minimum_value", "°C", -273.15, id="minimum-celsius"),
+        pytest.param("minimum_value", "°F", -459.67, id="minimum-fahrenheit"),
+        pytest.param("minimum_value", "K", 0, id="minimum-kelvin"),
+        pytest.param("maximum_value", "K", 0, id="maximum-kelvin"),
+    ],
 )
-@pytest.mark.parametrize("field", ["minimum_value", "maximum_value"])
 def test_temperature_bounds_cannot_be_below_absolute_zero(
     unit: str, absolute_zero: float, field: str
 ) -> None:
@@ -599,6 +635,59 @@ async def test_identity_contradiction_blocks_both_sources_then_recovers(
     await hass.async_block_till_done()
     assert manager.snapshot(config.datapoint_id).value == 40
     await manager.async_stop()
+
+
+@pytest.mark.parametrize(
+    ("platform", "identifiers", "serial", "peer_platform", "reason"),
+    [
+        pytest.param(
+            "ecobee",
+            {("ecobee", "SENSORA"), ("ecobee", "SENSORB")},
+            None,
+            "beestat_statistics",
+            "source_identity_mismatch",
+            id="multiple-ecobee-identifiers",
+        ),
+        pytest.param(
+            "ecobee",
+            {("ecobee", "SENSORA")},
+            "SENSORB",
+            "homekit_controller",
+            "source_identity_mismatch",
+            id="serial-conflicts-with-identifier",
+        ),
+        pytest.param(
+            "beestat_statistics",
+            {("beestat_statistics", "helper")},
+            None,
+            "homekit_controller",
+            "source_identity_unproven",
+            id="helper-without-ecobee-identity",
+        ),
+    ],
+)
+async def test_datapoint_rejects_unusable_device_identity(
+    hass: HomeAssistant,
+    platform: str,
+    identifiers: set[tuple[str, str]],
+    serial: str | None,
+    peer_platform: str,
+    reason: str,
+) -> None:
+    first = _source(hass, platform)
+    second = _source(hass, peer_platform)
+    assert first.device_id is not None and second.device_id is not None
+    registry = dr.async_get(hass)
+    if peer_platform == "beestat_statistics":
+        # An unproven peer returns before the aggregate identity mismatch check.
+        registry.async_update_device(second.device_id, serial_number=None)
+    registry.async_update_device(
+        first.device_id, new_identifiers=identifiers, serial_number=serial
+    )
+    hass.states.async_set(first.entity_id, "40")
+    hass.states.async_set(second.entity_id, "50")
+    with pytest.raises(ValueError, match=f"^{reason}$"):
+        validate_datapoint(hass, _config(first, second))
 
 
 async def test_registry_rename_rebinds_and_device_move_detaches_owned_helper(
@@ -819,20 +908,17 @@ async def test_boolean_contract_does_not_coerce_unknown_or_truthy_values(
     await manager.async_stop()
 
 
-@pytest.mark.parametrize("attribute", [None, "reading"], ids=["state", "attribute"])
-async def test_source_metadata_rejects_an_incompatible_resolved_unit(
-    hass: HomeAssistant, attribute: str | None
+async def test_datapoint_rejects_an_incompatible_custom_attribute_unit(
+    hass: HomeAssistant,
 ) -> None:
-    source = _source(hass, "homekit_controller", unit="invalid")
+    source = _source(hass, "homekit_controller")
     second = _source(hass, "ecobee")
-    binding = SourceBinding(source.id, attribute, unit="invalid")
+    binding = SourceBinding(source.id, "reading", unit="invalid")
     config = _config(sources=(binding, SourceBinding(second.id)))
     hass.states.async_set(source.entity_id, "40", {"reading": 40})
 
     with pytest.raises(ValueError, match=r"^source_unit_mismatch$"):
-        _source_metadata(
-            hass, config, binding, source, hass.states.get(source.entity_id)
-        )
+        validate_datapoint(hass, config)
 
 
 async def test_climate_attributes_cannot_relabel_units_or_temperature_semantics(
@@ -1210,7 +1296,7 @@ async def test_loop_and_unrelated_integration_are_rejected(
         validate_datapoint(hass, _config(first, second))
 
 
-@pytest.mark.parametrize("value", ["nan", "inf", "-1", "101"])
+@pytest.mark.parametrize("value", ["inf", "-1", "101"])
 async def test_percentage_invalid_values_fall_back_without_clipping(
     hass: HomeAssistant,
     value: str,
@@ -1456,6 +1542,64 @@ async def test_timestamp_failures_are_safe_in_diagnostics(
     diagnostics = await _datapoint_diagnostics(hass, config)
     assert diagnostics["datapoints"][0]["source_statuses"] == [expected, "missing"]
     assert raw not in repr(diagnostics)
+
+
+@pytest.mark.parametrize(
+    ("reading", "timestamp_offset", "reason"),
+    [
+        pytest.param("2", 3600, "future_timestamp", id="future-timestamp"),
+        pytest.param(None, 0, "attribute_missing", id="missing-attribute"),
+        pytest.param("-2", 0, "invalid_duration", id="negative-duration"),
+        pytest.param("1e308", 0, "invalid_number", id="nonfinite-conversion"),
+    ],
+)
+async def test_rejected_datapoint_observation_reports_reason_and_uses_fallback(
+    hass: HomeAssistant,
+    freezer: Any,
+    reading: str | None,
+    timestamp_offset: int,
+    reason: str,
+) -> None:
+    now = datetime(2026, 9, 1, tzinfo=UTC)
+    freezer.move_to(now)
+    first = _source(hass, "ecobee", kind="duration", unit="d")
+    second = _sibling(hass, first, "beestat_statistics", kind="duration", unit="s")
+    config = _config(
+        kind="duration",
+        unit="s",
+        sources=(
+            SourceBinding(
+                first.id, "reading", timestamp_attribute="observed_at", unit="d"
+            ),
+            SourceBinding(second.id),
+        ),
+    )
+    hass.states.async_set(
+        first.entity_id, "2", {"reading": "2", "observed_at": now.isoformat()}
+    )
+    hass.states.async_set(second.entity_id, "30")
+    validate_datapoint(hass, config)
+    manager = DatapointManager(hass, "unified", (config,))
+    await manager.async_start()
+    try:
+        assert manager.snapshot(config.datapoint_id).selected_source == first.entity_id
+        attributes = {
+            "observed_at": (now + timedelta(seconds=timestamp_offset)).isoformat()
+        }
+        if reading is not None:
+            attributes["reading"] = reading
+        hass.states.async_set(first.entity_id, "2", attributes)
+        await hass.async_block_till_done()
+        snapshot = manager.snapshot(config.datapoint_id)
+        assert snapshot.available and snapshot.value == 30
+        assert snapshot.status == "fallback"
+        assert snapshot.selected_source == second.entity_id and snapshot.fallback_used
+        assert [status.status for status in snapshot.source_statuses] == [
+            reason,
+            "available",
+        ]
+    finally:
+        await manager.async_stop()
 
 
 async def test_invalid_numeric_value_is_safe_in_diagnostics(

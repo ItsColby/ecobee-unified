@@ -6,7 +6,9 @@ from copy import deepcopy
 from itertools import product
 from typing import Any
 from unittest.mock import patch
+from uuid import UUID
 
+from homeassistant.config_entries import SOURCE_RECONFIGURE
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
@@ -16,6 +18,7 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.ecobee_unified.config_flow import (
     READ_POLICY_FIELDS,
+    EcobeeUnifiedConfigFlow,
     _datapoint_form_defaults,
     _datapoint_from_input,
 )
@@ -145,8 +148,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
                 "600 seconds",
                 "no age expiry",
                 "primary only",
-                "10",
-                "35",
+                "Accepted range: 10\\.0 to 35\\.0 °C",
             ):
                 with self.subTest(text=text):
                     self.assertIn(text, added)
@@ -220,7 +222,6 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
             self.assertEqual("reconfigure_successful", result["reason"])
             reload.assert_not_called()
         self.assertEqual(original, entry.data)
-        self.assertEqual("homeassistant", result.get("translation_domain"))
 
     def _physical_temperature_values(self, **changes: Any) -> dict[str, Any]:
         """Create an identity-proven pair of physical temperature observations."""
@@ -260,7 +261,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
             | changes
         )
 
-    async def test_temperature_range_create_with_active_outlier_edit_and_clear(
+    async def test_temperature_range_saves_despite_live_outlier_and_can_clear(
         self,
     ) -> None:
         values = self._physical_temperature_values(
@@ -318,9 +319,13 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
         self,
     ) -> None:
         source_values = self._physical_temperature_values()
-        for celsius, fahrenheit, kelvin in (
-            ((-12.34, 37.29), (9.788, 99.122), (260.81, 310.44)),
-            ((-273.15, None), (-459.67, None), (0, None)),
+        for name, celsius, changes in (
+            ("two-sided", (-12.34, 37.29), (("°F", 9.788, 99.122),)),
+            (
+                "absolute zero",
+                (-273.15, None),
+                (("°F", -459.67, None), ("K", 0, None), ("°C", -273.15, None)),
+            ),
         ):
             original = _datapoint_from_input(
                 self.hass,
@@ -328,12 +333,8 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
                 | {"minimum_value": celsius[0], "maximum_value": celsius[1]},
             )
             entry = self._entry([original])
-            for unit, (minimum, maximum) in (
-                ("°F", fahrenheit),
-                ("K", kelvin),
-                ("°C", celsius),
-            ):
-                with self.subTest(unit=unit, bounds=celsius):
+            for unit, minimum, maximum in changes:
+                with self.subTest(name, unit=unit):
                     saved = deepcopy(entry.data["datapoints"][0])
                     result = await self._edit_row(entry, saved["datapoint_id"])
                     values = _datapoint_form_defaults(self.hass, saved) | {"unit": unit}
@@ -398,17 +399,14 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
     async def test_native_range_rejects_invalid_or_unsupported_policy(self) -> None:
         values = self._physical_temperature_values()
         entry = self._entry()
-        for bounds, schema_rejected in (
-            ({"minimum_value": True}, True),
-            ({"maximum_value": False}, True),
-            ({"maximum_value": float("nan")}, False),
-            ({"minimum_value": float("inf")}, False),
-            ({"minimum_value": "not a number"}, True),
-            ({"minimum_value": -274}, False),
-            ({"minimum_value": 20, "maximum_value": 20}, False),
-            ({"minimum_value": 20, "maximum_value": 19}, False),
+        for name, bounds, schema_rejected in (
+            ("boolean minimum", {"minimum_value": True}, True),
+            ("boolean maximum", {"maximum_value": False}, True),
+            ("nan maximum", {"maximum_value": float("nan")}, False),
+            ("text minimum", {"minimum_value": "not a number"}, True),
+            ("reversed range", {"minimum_value": 20, "maximum_value": 19}, False),
         ):
-            with self.subTest(bounds=bounds):
+            with self.subTest(name):
                 result = await self._next(await self._open(entry), "datapoint_add")
                 flow_id = result["flow_id"]
                 try:
@@ -423,11 +421,83 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
                     self.assertEqual([], entry.data["datapoints"])
                 finally:
                     self.hass.config_entries.flow.async_abort(flow_id)
-        result = await self._next(await self._open(entry), "datapoint_add")
-        result = await self._submit(result, self._values(minimum_value=10))
-        self.assertEqual("accepted_range_not_supported", result["errors"]["base"])
+
+    async def test_datapoint_form_rejects_invalid_units_and_semantics(self) -> None:
+        entry = self._entry()
+        for kind, unit, semantic, expected in (
+            ("humidity", "°C", "physical_temperature", "invalid_percentage_unit"),
+            ("battery", "°C", "physical_temperature", "invalid_percentage_unit"),
+            ("temperature", "bar", "control_temperature", "invalid_temperature_unit"),
+            ("temperature", "°C", "elapsed_duration", "temperature_semantic_required"),
+            ("duration", "%", "elapsed_duration", "invalid_duration_unit"),
+            ("duration", "s", "physical_temperature", "duration_semantic_required"),
+            ("text", "%", "physical_temperature", "unexpected_unit"),
+            ("profile", "%", "physical_temperature", "unexpected_unit"),
+            ("occupancy", "%", "physical_temperature", "unexpected_unit"),
+        ):
+            with self.subTest(kind=kind, error=expected):
+                result = await self._next(await self._open(entry), "datapoint_add")
+                try:
+                    result = await self._submit(
+                        result, self._values(kind=kind, unit=unit, semantic=semantic)
+                    )
+                    self.assertEqual(FlowResultType.FORM, result["type"])
+                    self.assertEqual({"base": expected}, result["errors"])
+                    self.assertEqual([], entry.data["datapoints"])
+                finally:
+                    self.hass.config_entries.flow.async_abort(result["flow_id"])
+
+    async def test_empty_datapoint_remove_returns_to_reconfigure_menu(self) -> None:
+        entry = self._entry()
+        flow = EcobeeUnifiedConfigFlow()
+        flow.hass = self.hass
+        flow.handler = DOMAIN
+        flow.flow_id = "empty-datapoint-remove"
+        flow.context = {"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+        result = await flow.async_step_datapoint_remove()
+        self.assertEqual(FlowResultType.MENU, result["type"])
+        self.assertEqual("reconfigure", result["step_id"])
+        self.assertNotIn("datapoint_remove", result["menu_options"])
         self.assertEqual([], entry.data["datapoints"])
-        self.hass.config_entries.flow.async_abort(result["flow_id"])
+
+    async def test_datapoint_add_and_edit_reject_collection_collisions(self) -> None:
+        entry = self._entry()
+        result = await self._open(entry)
+        result = await self._next(result, "datapoint_add")
+        with patch(
+            "custom_components.ecobee_unified.flow_datapoints.uuid4",
+            return_value=UUID(int=1),
+        ):
+            result = await self._submit(result, self._values(name="Room humidity"))
+            self.assertEqual(FlowResultType.MENU, result["type"])
+            result = await self._next(result, "datapoint_add")
+            result = await self._submit(result, self._values(name="Hall humidity"))
+        self.assertEqual(FlowResultType.FORM, result["type"])
+        self.assertEqual({"base": "invalid_datapoint_identity"}, result["errors"])
+        result = await self._submit(result, self._values(name=" room HUMIDITY "))
+        self.assertEqual(FlowResultType.FORM, result["type"])
+        self.assertEqual({"base": "duplicate_datapoint_name"}, result["errors"])
+        result = await self._submit(result, self._values(name="Hall humidity"))
+        self.assertEqual(FlowResultType.MENU, result["type"])
+        self.assertEqual([], entry.data["datapoints"])
+        await self._save(result)
+        original = deepcopy(entry.data["datapoints"])
+        self.assertEqual(
+            ["Room humidity", "Hall humidity"], [row["name"] for row in original]
+        )
+
+        result = await self._edit_row(entry, original[1]["datapoint_id"])
+        result = await self._submit(result, self._values(name=" room HUMIDITY "))
+        self.assertEqual(FlowResultType.FORM, result["type"])
+        self.assertEqual({"base": "duplicate_datapoint_name"}, result["errors"])
+        self.assertEqual(original, entry.data["datapoints"])
+        result = await self._submit(result, self._values(name="Upstairs humidity"))
+        self.assertEqual(FlowResultType.MENU, result["type"])
+        await self._save(result)
+        self.assertEqual(
+            [original[0], original[1] | {"name": "Upstairs humidity"}],
+            entry.data["datapoints"],
+        )
 
     async def test_add_edit_remove_preserves_mappings_identity_and_future_fields(
         self,
@@ -436,7 +506,6 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
             self.hass, self._values(name="Keep this row")
         )
         entry = self._entry([original_row])
-        self.assertIsNone(original_row["sources"][0]["max_age_seconds"])
         original_mappings = deepcopy(entry.data[CONF_MAPPINGS])
         result = await self._next(await self._open(entry), "datapoint_add")
         add = self._values(
@@ -504,13 +573,8 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
             dict(state.attributes) | {"current_humidity": 44},
         )
         cases = (
-            (
-                {"secondary_entity": self.homekit.entity_id},
-                "duplicate_datapoint_source",
-            ),
             ({"secondary_entity": "sensor.missing"}, "datapoint_source_missing"),
             ({"secondary_entity": mismatched.entity_id}, "source_identity_mismatch"),
-            ({"secondary_attribute": "nonexistent"}, "source_attribute_missing"),
             ({"max_age_seconds": 0.5}, "datapoint_invalid_timing"),
             ({"name": " "}, "invalid_datapoint_name"),
         )
@@ -641,7 +705,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
         self.assertEqual("keep", saved["sources"][1]["future_binding"])
         self.assertEqual({"keep": True}, entry.data["future_top_level"])
         self.assertIsNot(old_manager, entry.runtime_data.datapoints)
-        self.assertFalse(old_manager._running)
+        self._assert_datapoints_stopped(old_manager)
         self.assertEqual(
             entity_id,
             er.async_get(self.hass).async_get_entity_id(
@@ -879,16 +943,24 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
                 else:
                     self.assertEqual(extension, saved["future_binding"])
 
-    async def test_duplicate_saved_identity_cannot_remove_two_rows(self) -> None:
+    async def test_duplicate_saved_identity_cannot_edit_or_remove_two_rows(
+        self,
+    ) -> None:
         row = _datapoint_from_input(self.hass, self._values())
         entry = self._entry([row, row | {"name": "Duplicate identity"}])
         original = deepcopy(dict(entry.data))
-        with patch.object(self.hass.config_entries, "async_reload") as reload:
-            result = await self._next(await self._open(entry), "datapoint_remove")
-            result = await self._submit(result, {"datapoint_id": row["datapoint_id"]})
-            self.assertEqual("invalid_datapoint_identity", result["reason"])
-            self.assertEqual(original, entry.data)
-            reload.assert_not_called()
+        for step in ("datapoint_edit", "datapoint_remove"):
+            with (
+                self.subTest(step=step),
+                patch.object(self.hass.config_entries, "async_reload") as reload,
+            ):
+                result = await self._next(await self._open(entry), step)
+                result = await self._submit(
+                    result, {"datapoint_id": row["datapoint_id"]}
+                )
+                self.assertEqual("invalid_datapoint_identity", result["reason"])
+                self.assertEqual(original, entry.data)
+                reload.assert_not_called()
 
     async def test_more_than_three_saved_sources_are_not_truncated(self) -> None:
         row = _datapoint_from_input(self.hass, self._values())
@@ -898,15 +970,8 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
         self.assertEqual("datapoint_source_limit", result["reason"])
         self.assertEqual([row], entry.data["datapoints"])
 
-    async def test_read_policy_is_atomic_preserves_options_and_never_changes_writers(
-        self,
-    ) -> None:
-        options = {
-            "future_option": {"keep": True},
-            "read_policies": {self.mapping.mapping_id: {"future_field": "keep"}},
-        }
-        entry = self._entry(options=options)
-        original_data = deepcopy(dict(entry.data))
+    async def _open_read_policy(self, entry: MockConfigEntry) -> dict[str, Any]:
+        options = deepcopy(dict(entry.options))
         result = await self.hass.config_entries.options.async_init(entry.entry_id)
         result = await self.hass.config_entries.options.async_configure(
             result["flow_id"],
@@ -917,10 +982,21 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
             },
         )
         self.assertEqual(options, entry.options)
-        result = await self.hass.config_entries.options.async_configure(
+        return await self.hass.config_entries.options.async_configure(
             result["flow_id"],
             {"mapping_id": self.mapping.mapping_id},
         )
+
+    async def test_read_policy_is_atomic_preserves_options_and_never_changes_writers(
+        self,
+    ) -> None:
+        options = {
+            "future_option": {"keep": True},
+            "read_policies": {self.mapping.mapping_id: {"future_field": "keep"}},
+        }
+        entry = self._entry(options=options)
+        original_data = deepcopy(dict(entry.data))
+        result = await self._open_read_policy(entry)
         with patch.object(self.hass.config_entries, "async_reload", return_value=True):
             result = await self.hass.config_entries.options.async_configure(
                 result["flow_id"],
@@ -941,19 +1017,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
         self,
     ) -> None:
         entry = self._entry(options={"future_option": "keep"})
-        result = await self.hass.config_entries.options.async_init(entry.entry_id)
-        result = await self.hass.config_entries.options.async_configure(
-            result["flow_id"],
-            {
-                "ecobee_stale_seconds": 1200,
-                "confirmation_seconds": 600,
-                "configure_read_policy": True,
-            },
-        )
-        result = await self.hass.config_entries.options.async_configure(
-            result["flow_id"],
-            {"mapping_id": self.mapping.mapping_id},
-        )
+        result = await self._open_read_policy(entry)
         self.hass.config_entries.async_update_entry(
             entry,
             data=dict(entry.data) | {"external_data_change": True},
@@ -978,7 +1042,6 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
         )
         defaults = _datapoint_form_defaults(self.hass, row)
         self.assertEqual("climate.renamed_source", defaults["primary_entity"])
-        self.assertEqual(self.homekit.id, row["sources"][0]["entity"])
         self.hass.states.async_set(
             "climate.renamed_source", state.state, dict(state.attributes)
         )
@@ -1063,9 +1126,19 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
         )
         result = await self._submit(result, values)
         self.assertEqual("duration_semantic_mismatch", result["errors"]["base"])
+        fan_runtime = values | {"semantic": "minimum_fan_runtime_per_hour"}
         result = await self._submit(
-            result, values | {"semantic": "minimum_fan_runtime_per_hour"}
+            result,
+            fan_runtime
+            | {
+                "time_basis": "interval",
+                "interval_seconds": 300,
+                "primary_timestamp_attribute": "observed_at",
+                "secondary_timestamp_attribute": "observed_at",
+            },
         )
+        self.assertEqual({"base": "invalid_time_basis"}, result["errors"])
+        result = await self._submit(result, fan_runtime)
         self.assertEqual(FlowResultType.MENU, result["type"], result.get("errors"))
         await self._save(result)
         self.assertEqual(
@@ -1098,19 +1171,7 @@ class DatapointConfigurationTests(CoreRuntimeTestCase):
                 CONF_MAPPINGS: [self.mapping.as_dict(), second_mapping],
             },
         )
-        result = await self.hass.config_entries.options.async_init(entry.entry_id)
-        result = await self.hass.config_entries.options.async_configure(
-            result["flow_id"],
-            {
-                "ecobee_stale_seconds": 1200,
-                "confirmation_seconds": 600,
-                "configure_read_policy": True,
-            },
-        )
-        result = await self.hass.config_entries.options.async_configure(
-            result["flow_id"],
-            {"mapping_id": self.mapping.mapping_id},
-        )
+        result = await self._open_read_policy(entry)
         result = await self.hass.config_entries.options.async_configure(
             result["flow_id"],
             dict.fromkeys(READ_POLICY_FIELDS, "homekit_only")

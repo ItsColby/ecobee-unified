@@ -11,6 +11,8 @@ from pathlib import Path
 
 import yaml
 
+from custom_components.ecobee_unified.sensor import EQUIPMENT_STAGE_OPTIONS
+
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENT = ROOT / "custom_components" / "ecobee_unified"
 
@@ -42,6 +44,13 @@ def _core_pin(pyproject: Path) -> str:
 
 
 class MetadataTests(unittest.TestCase):
+    def test_every_enum_option_has_a_translation(self) -> None:
+        path = COMPONENT / "translations" / "en.json"
+        translations = json.loads(path.read_text(encoding="utf-8"))
+        states = translations["entity"]["sensor"]["equipment_stage"]["state"]
+        self.assertEqual(set(EQUIPMENT_STAGE_OPTIONS), set(states))
+        self.assertTrue(all(states.values()))
+
     def test_declared_minimum_matches_pinned_core(self) -> None:
         pinned = _core_pin(ROOT / "pyproject.toml")
         hacs = json.loads((ROOT / "hacs.json").read_text(encoding="utf-8"))

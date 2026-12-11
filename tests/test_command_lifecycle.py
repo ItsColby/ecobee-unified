@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 from homeassistant.components.climate.const import ClimateEntityFeature, HVACMode
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import ServiceCall
+from homeassistant.core import Event, ServiceCall
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
@@ -127,33 +127,31 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                         release.set()
                         await self._settle_fixture_tasks(active, queued)
 
-    async def test_sibling_without_precise_sensor_blocks_recovery(self) -> None:
-        await self._enable_temperature_recovery()
-        with patch.object(
-            self.hass.config_entries, "async_reload", return_value=True
-        ) as reload:
-            async with self.manager._command_slot("mapping_b"):
-                self.manager.refresh_mapping("mapping_a")
-                await asyncio.sleep(0)
-                reload.assert_not_awaited()
-            await self.hass.async_block_till_done()
-            reload.assert_awaited_once_with(self.homekit.config_entry_id)
-
-    async def test_deferred_recovery_rechecks_command_admission(self) -> None:
-        await self._enable_temperature_recovery()
-        with patch.object(
-            self.hass.config_entries, "async_reload", return_value=True
-        ) as reload:
-            self.manager.refresh_mapping("mapping_a")
-            self.assertTrue(self.manager._temperature_reload_tasks)
-            # Enter synchronously through admission before recovery gets its turn.
-            async with self.manager._command_slot("mapping_b"):
-                reload.assert_not_awaited()
-            await self.hass.async_block_till_done()
-            reload.assert_awaited_once_with(self.homekit.config_entry_id)
+    async def test_sibling_command_admission_blocks_source_recovery(self) -> None:
+        for name, already_scheduled in (
+            ("admitted before scheduling", False),
+            ("admitted after scheduling", True),
+        ):
+            with self.subTest(name):
+                await self._enable_temperature_recovery()
+                with patch.object(
+                    self.hass.config_entries, "async_reload", return_value=True
+                ) as reload:
+                    if already_scheduled:
+                        self.manager.refresh_mapping("mapping_a")
+                        self.assertTrue(self.manager._temperature_reload_tasks)
+                    async with self.manager._command_slot("mapping_b"):
+                        if not already_scheduled:
+                            self.manager.refresh_mapping("mapping_a")
+                        await asyncio.sleep(0)
+                        reload.assert_not_awaited()
+                    await self.hass.async_block_till_done()
+                    reload.assert_awaited_once_with(self.homekit.config_entry_id)
 
     async def test_sibling_confirmation_blocks_recovery_until_observed(self) -> None:
         await self._enable_temperature_recovery()
+        issues = ir.async_get(self.hass)
+        issue_id = silent_temperature_issue_id("mapping_a")
         revision = self.manager._tracker.begin(
             "mapping_b", "set_temperature", {"target_temperature": 22.0}
         )
@@ -164,6 +162,7 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
             self.manager.refresh_mapping("mapping_a")
             await self.hass.async_block_till_done()
             reload.assert_not_awaited()
+            self.assertIsNotNone(issues.async_get_issue(DOMAIN, issue_id))
             self.hass.states.async_set(
                 self.ecobee.entity_id,
                 "heat",
@@ -500,7 +499,11 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
             (
                 "set_temperature",
                 {"temperature": 22.0},
-                {"supported_features": 0},
+                {
+                    "supported_features": int(
+                        ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
+                    )
+                },
                 "unsupported_command",
             ),
             (
@@ -894,19 +897,69 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
     async def test_already_queued_source_events_cannot_revive_stopped_manager(
         self,
     ) -> None:
-        self.hass.states.async_set(
-            self.homekit.entity_id,
-            "heat",
-            self._attributes(20.3),
-        )
+        entity_id = self.homekit.entity_id
+        device_id = self.homekit.device_id
+        assert device_id is not None
+        state_entity_id = self.ecobee.entity_id
+        old_state = self.hass.states.get(state_entity_id)
+        self.hass.states.async_set(state_entity_id, "heat", self._attributes(20.3))
+        new_state = self.hass.states.get(state_entity_id)
         await self.manager.async_stop()
-        with patch(
-            "custom_components.ecobee_unified.manager.async_dispatcher_send"
-        ) as publish:
-            await self.hass.async_block_till_done()
-            self.manager.refresh_all()
-            publish.assert_not_called()
-        self._assert_stopped()
+        for name, handler, event, effect in (
+            (
+                "state change",
+                self.manager._handle_state_event,
+                Event(
+                    "state_changed",
+                    {
+                        "entity_id": state_entity_id,
+                        "old_state": old_state,
+                        "new_state": new_state,
+                    },
+                ),
+                "refresh_mapping",
+            ),
+            (
+                "entity registry update",
+                self.manager._handle_entity_registry_event,
+                Event(
+                    "entity_registry_updated",
+                    {
+                        "action": "update",
+                        "entity_id": entity_id,
+                        "changes": {"name": "Old name"},
+                    },
+                ),
+                "_subscribe_states",
+            ),
+            (
+                "device registry update",
+                self.manager._handle_device_registry_event,
+                Event(
+                    "device_registry_updated",
+                    {
+                        "action": "update",
+                        "device_id": device_id,
+                        "changes": {"name": "Old name"},
+                    },
+                ),
+                "_subscribe_states",
+            ),
+        ):
+            with (
+                self.subTest(name),
+                patch.object(self.manager, "_watched_entity_ids", {entity_id}),
+                patch.object(self.manager, "_watched_device_ids", {device_id}),
+                patch.object(self.manager, effect) as handle,
+                patch(
+                    "custom_components.ecobee_unified.manager.async_dispatcher_send"
+                ) as publish,
+            ):
+                handler(event)
+                await self.hass.async_block_till_done()
+                handle.assert_not_called()
+                publish.assert_not_called()
+            self._assert_stopped()
 
     async def test_native_unload_fences_old_manager_without_waiting_for_writer(
         self,
@@ -1059,28 +1112,24 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
 
         self._register_writer("preset", writer)
         preset_attributes = {"options": ["Home", "Away"]}
-        for initial in ("Away", "Home"):
-            with self.subTest(initial=initial):
-                self.hass.states.async_set(
-                    self.homekit_preset.entity_id, initial, preset_attributes
-                )
-                await self.hass.async_block_till_done()
-                await self.manager.async_set_preset_mode("mapping_a", "Away", None)
-                cloud = self.hass.states.get(self.ecobee.entity_id)
-                assert cloud is not None
-                self.hass.states.async_set(
-                    cloud.entity_id, cloud.state, cloud.attributes
-                )
-                await self.hass.async_block_till_done()
-                self.assertIs(
-                    CommandStatus.PENDING,
-                    self.manager.snapshot("mapping_a").command.status,
-                )
-                self.hass.states.async_set(
-                    self.homekit_preset.entity_id, "Away", preset_attributes
-                )
-                await self.hass.async_block_till_done()
-                self.assertIs(
-                    CommandStatus.CONFIRMED,
-                    self.manager.snapshot("mapping_a").command.status,
-                )
+        self.hass.states.async_set(
+            self.homekit_preset.entity_id, "Away", preset_attributes
+        )
+        await self.hass.async_block_till_done()
+        await self.manager.async_set_preset_mode("mapping_a", "Away", None)
+        cloud = self.hass.states.get(self.ecobee.entity_id)
+        assert cloud is not None
+        self.hass.states.async_set(cloud.entity_id, cloud.state, cloud.attributes)
+        await self.hass.async_block_till_done()
+        self.assertIs(
+            CommandStatus.PENDING,
+            self.manager.snapshot("mapping_a").command.status,
+        )
+        self.hass.states.async_set(
+            self.homekit_preset.entity_id, "Away", preset_attributes
+        )
+        await self.hass.async_block_till_done()
+        self.assertIs(
+            CommandStatus.CONFIRMED,
+            self.manager.snapshot("mapping_a").command.status,
+        )

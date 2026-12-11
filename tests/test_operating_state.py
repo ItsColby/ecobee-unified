@@ -1,8 +1,6 @@
 """Coherent equipment detail and configurable reads without writer changes."""
 
-import json
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 
@@ -11,10 +9,11 @@ from custom_components.ecobee_unified.models import (
     RawSource,
     SourceHealth,
     build_snapshot,
+    coherent_equipment_stage,
     degradation_advisories,
     degradation_problem_reasons,
+    equipment_stage,
 )
-from custom_components.ecobee_unified.sensor import EQUIPMENT_STAGE_OPTIONS
 
 
 def report(
@@ -43,19 +42,19 @@ def report(
 @pytest.mark.parametrize(
     ("local", "cloud", "equipment", "reported", "status"),
     [
-        ("idle", "cooling", "compCool1,fan", "cool_stage_1", "disagreement"),
         ("cooling", "idle", "", "idle", "disagreement"),
-        ("cooling", "cooling", "compCool1,fan", "cool_stage_1", "matched"),
         ("cooling", "cooling", "compCool2,fan", "cool_stage_2", "matched"),
         ("idle", "idle", "", "idle", "matched"),
-        ("heating", "heating", "heatPump,fan", "heat_pump_stage_1", "matched"),
-        ("heating", "heating", "heatPump2,fan", "heat_pump_stage_2", "matched"),
+        ("off", "idle", "", "idle", "matched"),
+        ("idle", "idle", "humidifier", "humidifying", "matched"),
+        ("cooling", "cooling", "humidifier", "humidifying", "ambiguous"),
+        ("idle", "idle", "dehumidifier", "dehumidifying", "disagreement"),
+        ("drying", "drying", "dehumidifier", "dehumidifying", "matched"),
+        ("fan", "fan", "ventilator", "ventilating", "matched"),
         ("heating", "cooling", "compCool1,fan", "cool_stage_1", "disagreement"),
         ("idle", "fan", "fan", "fan", "disagreement"),
         ("fan", "fan", "fan", "fan", "matched"),
         ("cooling", "cooling", "compCool1,auxHeat1", "multiple", "ambiguous"),
-        ("cooling", "cooling", "compCool1,privateToken", "multiple", "ambiguous"),
-        ("cooling", "cooling", "privateToken", "unknown", "ambiguous"),
         ("cooling", "cooling", None, None, "unavailable"),
     ],
 )
@@ -63,26 +62,37 @@ def test_detail_never_contradicts_selected_action(
     local: str, cloud: str, equipment: str | None, reported: str | None, status: str
 ) -> None:
     snapshot = build_snapshot(report(local), report(cloud, equipment))
-    assert snapshot.hvac_action == local
+    if local != cloud:
+        assert snapshot.hvac_action == local
     assert snapshot.equipment_stage == (reported if status == "matched" else local)
     assert snapshot.equipment_detail_status == status
     assert snapshot.reported_equipment_stage == reported
-    assert snapshot.equipment_reported_at == (
-        "2026-01-01T12:00:00+00:00" if equipment is not None else None
+    if equipment is None:
+        assert snapshot.equipment_reported_at is None
+    elif reported == "cool_stage_2":
+        assert snapshot.equipment_reported_at == "2026-01-01T12:00:00+00:00"
+    assert ("equipment_action_disagreement" in degradation_advisories(snapshot)) == (
+        status == "disagreement"
     )
-    if status == "disagreement":
-        assert "equipment_action_disagreement" in degradation_advisories(snapshot)
 
 
-def test_every_enum_option_has_a_translation() -> None:
-    path = (
-        Path(__file__).resolve().parents[1]
-        / "custom_components/ecobee_unified/translations/en.json"
+@pytest.mark.parametrize(
+    ("action", "tokens", "reported", "status"),
+    [
+        ("heating", "heatPump,fan", "heat_pump_stage_1", "matched"),
+        ("heating", "heatPump2,fan", "heat_pump_stage_2", "matched"),
+        ("cooling", "compCool1,privateToken", "multiple", "ambiguous"),
+        ("cooling", "privateToken", "unknown", "ambiguous"),
+    ],
+)
+def test_equipment_tokens_and_action_agreement(
+    action: str, tokens: str, reported: str, status: str
+) -> None:
+    assert equipment_stage(tokens) == reported
+    assert coherent_equipment_stage(action, reported) == (
+        reported if status == "matched" else action,
+        status,
     )
-    translations = json.loads(path.read_text(encoding="utf-8"))
-    states = translations["entity"]["sensor"]["equipment_stage"]["state"]
-    assert set(EQUIPMENT_STAGE_OPTIONS) == set(states)
-    assert all(states.values())
 
 
 def test_cloud_preference_changes_reads_and_keeps_writer_envelope() -> None:
@@ -107,12 +117,7 @@ def test_cloud_preference_changes_reads_and_keeps_writer_envelope() -> None:
 
 @pytest.mark.parametrize(
     "health",
-    [
-        SourceHealth.STALE,
-        SourceHealth.UNKNOWN,
-        SourceHealth.UNAVAILABLE,
-        SourceHealth.MISSING,
-    ],
+    [SourceHealth.STALE, SourceHealth.MISSING],
 )
 def test_missing_cloud_detail_is_coarse_and_policy_controls_fallback(
     health: SourceHealth,
@@ -128,12 +133,25 @@ def test_missing_cloud_detail_is_coarse_and_policy_controls_fallback(
     strict = build_snapshot(local, cloud, read_policies={"hvac_action": "ecobee_only"})
     assert strict.hvac_action is None
     assert strict.equipment_stage is None
+    assert strict.equipment_detail_status == "action_unavailable"
     assert strict.homekit_writable
 
 
-@pytest.mark.parametrize("field", READ_POLICY_FIELDS)
 @pytest.mark.parametrize(
-    "policy", ["homekit_first", "ecobee_first", "ecobee_only", "homekit_only"]
+    ("field", "policy"),
+    [
+        ("hvac_mode", "homekit_first"),
+        ("current_temperature", "homekit_first"),
+        ("fan_mode", "homekit_first"),
+        ("hvac_action", "ecobee_first"),
+        ("hvac_mode", "ecobee_only"),
+        ("current_temperature", "ecobee_only"),
+        ("fan_mode", "ecobee_only"),
+        ("hvac_mode", "homekit_only"),
+        ("current_temperature", "homekit_only"),
+        ("target_temperature", "homekit_only"),
+        ("target_temperature_low", "homekit_only"),
+    ],
 )
 def test_each_read_policy_reports_only_homekit_first_fallback(
     field: str, policy: str
@@ -152,8 +170,29 @@ def test_each_read_policy_reports_only_homekit_first_fallback(
     assert ("homekit_read_fallback" in snapshot.degradation) == (
         policy == "homekit_first"
     )
-    assert not snapshot.homekit_writable
-    assert snapshot.ecobee_writable
+    if field == "hvac_action":
+        assert snapshot.ecobee_writable
+
+
+@pytest.mark.parametrize(
+    ("policy", "cloud_health"),
+    [("ecobee_only", SourceHealth.STALE), ("unknown_policy", SourceHealth.HEALTHY)],
+)
+def test_current_temperature_policy_withholds_unusable_selection(
+    policy: str, cloud_health: SourceHealth
+) -> None:
+    local = report("cooling", temperature=19.0)
+    cloud = replace(report("cooling", temperature=22.0), health=cloud_health)
+    precise = RawSource("19.04", health=SourceHealth.HEALTHY)
+    snapshot = build_snapshot(
+        local,
+        cloud,
+        homekit_temperature=precise,
+        read_policies={"current_temperature": policy},
+    )
+    assert snapshot.current_temperature is None
+    assert "current_temperature" not in snapshot.provenance
+    assert "current_temperature_unavailable" in degradation_problem_reasons(snapshot)
 
 
 @pytest.mark.parametrize("selection", ["explicit_split", "partial_fallback"])

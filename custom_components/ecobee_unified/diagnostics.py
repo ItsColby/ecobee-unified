@@ -26,7 +26,7 @@ async def async_get_config_entry_diagnostics(
     mappings: list[dict[str, Any]] = []
     for index, mapping in enumerate(manager.mappings, start=1):
         snapshot = manager.snapshot(mapping.mapping_id)
-        command = manager.diagnostic_command_summary(mapping.mapping_id)
+        command = manager.commands.summary(mapping.mapping_id)
         mappings.append(
             {
                 "mapping": f"mapping_{index}",

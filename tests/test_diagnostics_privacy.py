@@ -1,4 +1,4 @@
-"""Privacy of the complete Home Assistant diagnostics download."""
+"""Config-entry diagnostics and privacy of the full Home Assistant download."""
 
 import json
 from dataclasses import replace
@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from homeassistant.components import diagnostics, http
+from homeassistant.core import HomeAssistant
 
 from custom_components.ecobee_unified.const import DOMAIN
 from custom_components.ecobee_unified.diagnostics import (
@@ -15,6 +16,15 @@ from custom_components.ecobee_unified.manager import MappingManager
 from custom_components.ecobee_unified.runtime import EcobeeUnifiedRuntime
 
 from .runtime_fixture import CoreRuntimeTestCase, unified_entry
+
+
+async def test_diagnostics_without_runtime(hass: HomeAssistant) -> None:
+    entry = unified_entry()
+    result = await async_get_config_entry_diagnostics(hass, entry)
+    assert result == {
+        "entry": {"version": entry.version, "minor_version": entry.minor_version},
+        "runtime": "unavailable",
+    }
 
 
 class DiagnosticsPrivacyTests(CoreRuntimeTestCase):

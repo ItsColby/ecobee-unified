@@ -729,9 +729,7 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                         if kind != "notification":
                             self.assertIs(
                                 CommandStatus.UNCONFIRMED,
-                                self.manager.diagnostic_command_summary(
-                                    "mapping_a"
-                                ).status,
+                                self.manager.commands.summary("mapping_a").status,
                             )
                         with (
                             patch(
@@ -818,9 +816,7 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                         if kind != "notification":
                             self.assertIs(
                                 CommandStatus.UNCONFIRMED,
-                                self.manager.diagnostic_command_summary(
-                                    "mapping_a"
-                                ).status,
+                                self.manager.commands.summary("mapping_a").status,
                             )
                             self.assertIsNone(
                                 self.manager.commands.pending_revision("mapping_a")
@@ -896,7 +892,7 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
 
                     self.assertTrue(active.cancelled())
                     if kind != "notification":
-                        summary = self.manager.diagnostic_command_summary("mapping_a")
+                        summary = self.manager.commands.summary("mapping_a")
                         self.assertEqual(1, summary.revision)
                         self.assertEqual(
                             "set_temperature"
@@ -1100,9 +1096,7 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                             await self.hass.async_block_till_done()
                             self.assertIs(
                                 CommandStatus.PENDING,
-                                self.manager.diagnostic_command_summary(
-                                    "mapping_a"
-                                ).status,
+                                self.manager.commands.summary("mapping_a").status,
                             )
                             if fail:
                                 raise RuntimeError(
@@ -1133,7 +1127,7 @@ class CommandLifecycleTests(CoreRuntimeTestCase):
                                 await command()
                         else:
                             await command()
-                        summary = self.manager.diagnostic_command_summary("mapping_a")
+                        summary = self.manager.commands.summary("mapping_a")
                         self.assertEqual(operation, summary.operation)
                         self.assertIs(
                             CommandStatus.FAILED if fail else CommandStatus.CONFIRMED,

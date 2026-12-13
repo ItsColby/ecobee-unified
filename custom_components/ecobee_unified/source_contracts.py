@@ -60,7 +60,23 @@ class SensorContract:
     unit: str | None
 
     def __call__(self, hass: HomeAssistant, reference: str) -> bool:
-        return sensor_contract_valid(hass, reference, self)
+        """Validate the sensor's physical quantity, unit, and bounded state shape."""
+
+        entry = er.async_get(hass).async_get(reference)
+        if entry is None:
+            return False
+        state = hass.states.get(entry.entity_id)
+        # A sensor's live value may use a user-selected unit or device class. Native
+        # registry metadata must never relabel an explicitly different live value.
+        attributes = state.attributes if state else {}
+        device_class = attributes.get(ATTR_DEVICE_CLASS, entry.original_device_class)
+        unit = attributes.get(ATTR_UNIT_OF_MEASUREMENT, entry.unit_of_measurement)
+        normalized_unit = str(unit) if unit is not None and unit != "" else None
+        if device_class != self.device_class or normalized_unit != self.unit:
+            return False
+        if state is None or state.state in UNAVAILABLE_STATES:
+            return True
+        return nonnegative_number(state.state) is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,28 +154,6 @@ def physical_identity_status(
         if homekit_serial in ecobee_identifiers
         else PhysicalIdentityStatus.MISMATCH
     )
-
-
-def sensor_contract_valid(
-    hass: HomeAssistant, entity_reference: str, contract: SensorContract
-) -> bool:
-    """Validate one sensor's physical quantity, unit, and bounded state shape."""
-
-    entry = er.async_get(hass).async_get(entity_reference)
-    if entry is None:
-        return False
-    state = hass.states.get(entry.entity_id)
-    # A sensor's live value may use a user-selected unit or device class. Native
-    # registry metadata must never relabel an explicitly different live value.
-    attributes = state.attributes if state else {}
-    device_class = attributes.get(ATTR_DEVICE_CLASS, entry.original_device_class)
-    unit = attributes.get(ATTR_UNIT_OF_MEASUREMENT, entry.unit_of_measurement)
-    normalized_unit = str(unit) if unit is not None and unit != "" else None
-    if device_class != contract.device_class or normalized_unit != contract.unit:
-        return False
-    if state is None or state.state in UNAVAILABLE_STATES:
-        return True
-    return nonnegative_number(state.state) is not None
 
 
 def temperature_source_unit(
@@ -287,10 +281,6 @@ def nonnegative_number(value: object) -> float | None:
     return number if number is not None and number >= 0 else None
 
 
-def _temperature_source_valid(hass: HomeAssistant, reference: str) -> bool:
-    return temperature_source_unit(hass, reference) is not None
-
-
 SOURCE_ROLES: dict[str, SourceRole] = {
     CONF_HOMEKIT_ENTITY: SourceRole(
         "homekit",
@@ -342,7 +332,9 @@ SOURCE_ROLES: dict[str, SourceRole] = {
         "sensor",
         "Physical temperature",
         "HomeKit temperature",
-        validator=_temperature_source_valid,
+        validator=lambda hass, reference: (
+            temperature_source_unit(hass, reference) is not None
+        ),
         flow_error="invalid_homekit_temperature_source",
         health_key="homekit_temperature",
     ),

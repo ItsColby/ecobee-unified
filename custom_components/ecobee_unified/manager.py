@@ -44,7 +44,6 @@ from .issue_ids import mapping_issue_id
 from .manager_sources import SourceReader, _state_age_seconds
 from .models import (
     UNAVAILABLE_STATES,
-    CommandSummary,
     MappingConfig,
     NormalizedSnapshot,
     RawSource,
@@ -191,11 +190,6 @@ class MappingManager:
                 else None
             )
         return ages
-
-    def diagnostic_command_summary(self, mapping_id: str) -> CommandSummary:
-        """Return request-time command age without republishing entity state."""
-
-        return self.commands.summary(mapping_id)
 
     def resolve_entity_id(self, entity_reference: str) -> str | None:
         """Resolve a stable entity-registry ID without guessing by name."""

@@ -632,7 +632,7 @@ class SetupLifecycleTests(CoreRuntimeTestCase):
                     unsubscribe.assert_called_once_with()
                 self.assertEqual(
                     CommandStatus.UNCONFIRMED,
-                    manager.diagnostic_command_summary(mapping.mapping_id).status,
+                    manager.commands.summary(mapping.mapping_id).status,
                 )
                 snapshot = manager.snapshot(mapping.mapping_id)
                 self.hass.states.async_set(

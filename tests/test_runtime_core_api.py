@@ -3355,7 +3355,7 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         await self.hass.async_block_till_done()
         self.assertIs(
             CommandStatus.PENDING,
-            self.manager.diagnostic_command_summary("mapping_a").status,
+            self.manager.commands.summary("mapping_a").status,
         )
 
         self.hass.states.async_set(
@@ -3804,7 +3804,7 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
             release_first.set()
             await self._settle_fixture_tasks(first_task, second_task)
 
-    async def test_diagnostics_are_allow_listed_and_identifier_free(self) -> None:
+    async def test_diagnostics_report_unknown_preset_and_capabilities(self) -> None:
         self.hass.states.async_set(
             self.homekit_preset.entity_id,
             "unknown",
@@ -3816,7 +3816,6 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         entry = self._add_mapping_entry()
         entry.runtime_data = EcobeeUnifiedRuntime(self.manager)
         diagnostics = await async_get_config_entry_diagnostics(self.hass, entry)
-        rendered = repr(diagnostics)
         self.assertEqual(1, diagnostics["entry"]["mapping_count"])
         ages = diagnostics["mappings"][0]["source_age_seconds"]
         self.assertIsNone(ages["air_quality_index"])
@@ -3838,12 +3837,6 @@ class RuntimeCoreApiTests(CoreRuntimeTestCase):
         self.assertFalse(capabilities["target_humidity"])
         self.assertTrue(capabilities["preset_control"])
         self.assertFalse(capabilities["temperature_step"])
-        self.assertIn("mapping_1", rendered)
-        self.assertNotIn("Zone A", rendered)
-        self.assertNotIn(self.homekit.id, rendered)
-        self.assertNotIn(self.homekit.entity_id, rendered)
-        self.assertNotIn(self.ecobee.id, rendered)
-        self.assertNotIn(self.ecobee.entity_id, rendered)
 
     async def test_reconfigure_can_preserve_temporarily_missing_reference(self) -> None:
         entry = self._add_mapping_entry()

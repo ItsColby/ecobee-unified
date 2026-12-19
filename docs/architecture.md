@@ -86,7 +86,7 @@ advisory cannot establish the physical stage or diagnose HVAC failure.
 The normalizer trims and lowercases comma-separated tokens for cooling stages 1–2, heat-pump or auxiliary stages 1–3, fan, humidifying, dehumidifying, and ventilating. A fan is subordinate to another recognized stage. Multiple remaining stages or a mix of recognized and unknown tokens produce `multiple`. All unknown tokens produce `unknown`. An empty report means reported `idle`. A missing report means unavailable detail.
 
 The climate and equipment sensor share `action_reported_at` and `equipment_reported_at`.
-Recorder excludes these HA receipt times to avoid heartbeat-only records.
+Recorder excludes these HA receipt times from stored attributes, so they add no attribute data. A state change of a mapped source still refreshes the mapping, and Recorder writes a row for every resulting `state_changed` event, even when no published value changed.
 Electrical output, power, and efficiency require separate measurements.
 
 ### Compose other equivalent datapoints
@@ -287,7 +287,7 @@ availability. The number also requires a projected value.
 The climate uses the stable mapping ID as its unique ID. Siblings append fixed
 suffixes. All attach to the HomeKit device and use native translated names.
 
-The climate publishes bounded source health, selected-source names, vendor context, and comfort-sensor lists. It omits elapsed ages from entity attributes to avoid clock-only Recorder writes. Equipment stage is an enum. AQI, CO2, and VOC are native measurement sensors with declared quantities and units. Source integrations retain their data, and live Unified state can contain source names.
+The climate publishes bounded source health, selected-source names, vendor context, and comfort-sensor lists. It omits elapsed ages from entity attributes, so the passage of time alone triggers no state write; source state changes can still produce Recorder rows. Equipment stage is an enum. AQI, CO2, and VOC are native measurement sensors with declared quantities and units. Source integrations retain their data, and live Unified state can contain source names.
 
 The [diagnostics exporter](../custom_components/ecobee_unified/diagnostics.py)
 defines the allow list for each entry's health and configuration summary.

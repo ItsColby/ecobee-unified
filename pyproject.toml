@@ -3,6 +3,9 @@ name = "ecobee-unified"
 version = "0.0.0"
 requires-python = ">=3.14.2"
 
+[tool.pyright]
+typeCheckingMode = "basic"
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
@@ -18,6 +21,7 @@ files = ["custom_components/ecobee_unified"]
 dev = ["pre-commit==4.6.2"]
 ha-current = [
   "homeassistant==2026.12.2",
-  "pytest-homeassistant==2026.12.2",
+  # The harness patches adapter recovery in an autouse fixture.
+  "pytest-homeassistant[bluetooth]==2026.12.2",
   "mypy==2.3.0",
 ]

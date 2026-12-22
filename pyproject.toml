@@ -3,6 +3,9 @@ name = "ecobee-unified"
 version = "0.0.0"
 requires-python = ">=3.14.2"
 
+[tool.pyright]
+typeCheckingMode = "basic"
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

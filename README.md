@@ -19,4 +19,5 @@ unavailable source integration.
 - [Contributor guide](docs/development.md) for validation.
 - [Upstream reference](docs/upstream-contracts.md) for source API assumptions.
 - [Releases and downloads](https://github.com/ItsColby/ecobee-unified/releases).
+
 The project uses the [MIT License](LICENSE).

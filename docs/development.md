@@ -70,8 +70,3 @@ The [auto-merge workflow](../.github/workflows/dependabot-auto-merge.yaml) handl
 Dependabot's Actions and pre-commit changes.
 Record upstream findings and validation results with the exact commit in its
 pull request or release.
-
-## Prepare a release
-
-Releases are immutable [GitHub Releases](https://github.com/ItsColby/ecobee-unified/releases)
-whose tag matches the manifest version.

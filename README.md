@@ -14,11 +14,10 @@ unavailable source integration.
 
 ## Start here
 
-- [Operating guide](docs/user-guide.md) for installation, controls, and troubleshooting.
+- [Operating guide](docs/user-guide.md) for setup, controls, and troubleshooting.
 - [Runtime contract](docs/architecture.md) for source selection, commands, and recovery.
-- [Contributor guide](docs/development.md) for validation and releases.
+- [Contributor guide](docs/development.md) for validation.
 - [Upstream reference](docs/upstream-contracts.md) for source API assumptions.
 - [Releases and downloads](https://github.com/ItsColby/ecobee-unified/releases).
-- [Report a problem](docs/user-guide.md#collect-a-useful-problem-report).
 
 The project uses the [MIT License](LICENSE).

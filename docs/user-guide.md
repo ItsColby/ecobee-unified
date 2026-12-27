@@ -6,16 +6,6 @@ and [ecobee](https://www.home-assistant.io/integrations/ecobee/).
 
 ## Bring a thermostat into the shared view
 
-Install on the Home Assistant Core version the [README](../README.md) requires. In
-**Settings > Marketplace**, select **Add from link**, enter
-`https://github.com/ItsColby/ecobee-unified`, select **Add**, then open the
-repository and install it. Adding a custom repository asks you to connect GitHub
-through device sign-in. The [Marketplace documentation](https://www.home-assistant.io/integrations/marketplace/)
-explains custom repositories. Alternatively, copy `custom_components/ecobee_unified`
-from a [release](https://github.com/ItsColby/ecobee-unified/releases) into your
-Home Assistant configuration, preserving that directory structure. Load the
-installed code with a Home Assistant restart before creating the entry.
-
 1. Under **Settings > Devices & services**, choose **Add integration**, then
    **Ecobee Unified**. There is one entry for the entire set of thermostats.
 2. Select the HomeKit Device (`homekit_controller`) and Ecobee climates. Use
@@ -137,7 +127,9 @@ mappings and [multi-source datapoints](#centralize-other-datapoints). Choose
 Submit the review to save and reload the entry without a Home Assistant restart.
 Changing either climate, Current Mode, Clear Hold, or the notification writer
 requires confirmation, as does removing a mapping. At least one mapping must
-remain.
+remain; to stop using Unified, repoint consumers and remove the integration
+entry. Removal does not undo thermostat settings changed through previous
+actions or rewrite Recorder history.
 
 Restore or replace missing selections explicitly, even when a recreated source
 has the same entity ID. If another session saves first, reopen the flow.
@@ -246,8 +238,7 @@ target. Reusing an existing climate entity ID is a separate decision because it
 can join histories with different semantics and affect rollback. Do not rewrite
 Recorder history as a side effect of adopting the Unified surface.
 
-Keep evidence with the installation's version and configuration. Share only
-what the [diagnostic-sharing guidance](#collect-a-useful-problem-report) covers.
+Keep evidence with the installation's version and configuration.
 
 ## Locate a problem before changing anything
 
@@ -279,22 +270,3 @@ Assistant clears remembered rejections and therefore cannot prove a repair.
 For [`homekit_temperature_silent`](architecture.md#a-silent-precise-sensor-is-stale-and-its-source-can-be-reloaded),
 confirm the reload if the Repair offers it or follow its manual instructions.
 See also [automatic recovery](#adjust-the-composition-or-its-waiting-periods).
-
-### Collect a useful problem report
-
-Download diagnostics from the integration entry. Check the
-[export allow list](architecture.md#expose-a-small-inspectable-footprint).
-Live entity attributes and screenshots may show comfort-sensor names.
-
-Include the Core and Unified versions, relevant capability/reason codes, exact
-reproduction steps, and what you observed at the source or thermostat. State
-whether a write was tested; a read-only comparison cannot establish delivery.
-Review attachments before posting to the [issue tracker](https://github.com/ItsColby/ecobee-unified/issues).
-
-## Stop using Unified
-
-Repoint consumers to the entities you intend to keep. Remove a mapping through
-Reconfigure while other mappings remain; to remove the last one, remove the
-integration entry. Source integrations stay configured. Removing Unified does
-not undo thermostat settings changed through previous actions, uninstall
-Beestat, or rewrite Recorder history.
